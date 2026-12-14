@@ -13,41 +13,67 @@
   }
   #panel {
     position: absolute; inset: 0; display: flex; flex-direction: column;
-    border-radius: 12px; overflow: hidden;
+    border-radius: 14px; overflow: hidden;
     background: rgba(22, 24, 30, 0.92); color: #e8eaed;
     border: 1px solid rgba(255, 255, 255, 0.09);
+    transition: border-radius 0.18s ease;
   }
   @media (prefers-color-scheme: light) {
     #panel { background: rgba(250, 250, 252, 0.94); color: #1f232a; border: 1px solid rgba(0, 0, 0, 0.12); }
     .row:hover { background: rgba(0, 0, 0, 0.06); }
+    #count { background: rgba(0, 0, 0, 0.07); }
   }
+
+  /* --- header ---------------------------------------------------------- */
   #header {
-    display: flex; align-items: center; gap: 8px;
-    padding: 9px 12px 7px; -webkit-app-region: drag; flex: none;
+    display: flex; align-items: center; gap: 9px;
+    padding: 10px 12px 8px; -webkit-app-region: drag; flex: none;
   }
-  #status { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; flex: none; }
-  #status.stale { background: #d29922; }
-  #title { font-size: 12px; font-weight: 600; letter-spacing: 0.4px; opacity: 0.9; }
+  #title { font-size: 12px; font-weight: 600; letter-spacing: 0.4px; opacity: 0.92; }
   #count {
-    margin-left: auto; font-size: 10px; opacity: 0.55; flex: none;
+    margin-left: auto; font-size: 10px; opacity: 0.75; flex: none;
+    background: rgba(127, 127, 127, 0.16); border-radius: 999px; padding: 1.5px 8px;
     -webkit-app-region: no-drag;
   }
+
+  /* --- overall status light (also the collapse toggle) ------------------ */
+  #light {
+    -webkit-app-region: no-drag;
+    width: 15px; height: 15px; border-radius: 50%; flex: none;
+    border: none; padding: 0; cursor: pointer; outline: none;
+    transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s ease;
+  }
+  #light:hover { transform: scale(1.18); }
+  #light:active { transform: scale(0.95); }
+  #light.idle    { background: #3fb950; box-shadow: 0 0 7px rgba(63, 185, 80, 0.55); }
+  #light.running { background: #2f81f7; box-shadow: 0 0 8px rgba(47, 129, 247, 0.65); animation: pulse 1.6s ease-in-out infinite; }
+  #light.asking  { background: #d29922; box-shadow: 0 0 8px rgba(210, 153, 34, 0.65); animation: pulse 1.2s ease-in-out infinite; }
+  #light.stale   { background: #f85149; box-shadow: 0 0 8px rgba(248, 81, 73, 0.65); animation: pulse 1s ease-in-out infinite; }
+  @media (prefers-color-scheme: light) {
+    #light.idle    { background: #1a7f37; box-shadow: 0 0 6px rgba(26, 127, 55, 0.45); }
+    #light.running { background: #0969da; box-shadow: 0 0 7px rgba(9, 105, 218, 0.5); }
+    #light.asking  { background: #9a6700; box-shadow: 0 0 7px rgba(154, 103, 0, 0.5); }
+    #light.stale   { background: #cf222e; box-shadow: 0 0 7px rgba(207, 34, 46, 0.5); }
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* --- list rows -------------------------------------------------------- */
   #list { flex: 1; overflow-y: auto; padding: 0 6px 8px; }
   #list::-webkit-scrollbar { width: 6px; }
   #list::-webkit-scrollbar-thumb { background: rgba(127, 127, 127, 0.35); border-radius: 3px; }
   .row {
     display: flex; align-items: center; gap: 8px;
-    padding: 5px 6px; border-radius: 8px;
+    padding: 6px; border-radius: 9px;
+    transition: background 0.15s ease;
   }
   .row:hover { background: rgba(127, 127, 127, 0.14); }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(127, 127, 127, 0.55); flex: none; }
   .row.running .dot { background: #2f81f7; animation: pulse 1.6s ease-in-out infinite; }
-  .row.asking .dot { background: #d29922; animation: pulse 1.6s ease-in-out infinite; }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .row.asking .dot { background: #d29922; animation: pulse 1.2s ease-in-out infinite; }
   .main { flex: 1; min-width: 0; }
   .name { font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { font-size: 10px; opacity: 0.55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sub.asking { opacity: 0.85; color: #d29922; }
+  .sub.asking { opacity: 0.9; color: #d29922; }
   .meta {
     font-size: 10px; opacity: 0.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     display: flex; gap: 4px; align-items: center;
@@ -55,20 +81,28 @@
   .meta .warn { color: #d29922; opacity: 1; font-weight: 600; }
   @media (prefers-color-scheme: light) {
     .sub.asking { color: #9a6700; }
+    .meta .warn { color: #9a6700; }
   }
   .time { font-size: 10px; opacity: 0.5; flex: none; }
-  .time.asking { opacity: 0.9; color: #d29922; font-weight: 600; }
+  .time.asking { opacity: 0.95; color: #d29922; font-weight: 600; }
   @media (prefers-color-scheme: light) {
     .time.asking { color: #9a6700; }
   }
   #empty { padding: 14px 12px; font-size: 12px; opacity: 0.5; }
   #stale-hint { padding: 4px 12px 8px; font-size: 10px; color: #d29922; display: none; }
+
+  /* --- collapsed: only the light button --------------------------------- */
+  body.collapsed #panel { border-radius: 50%; }
+  body.collapsed #header { padding: 0; justify-content: center; height: 100%; gap: 0; }
+  body.collapsed #title, body.collapsed #count, body.collapsed #list, body.collapsed #stale-hint { display: none; }
+  body.collapsed #light { width: 100%; height: 100%; border-radius: 50%; }
+  body.collapsed #light:hover { transform: scale(1.06); }
 </style>
 </head>
 <body>
 <div id="panel">
   <div id="header">
-    <span id="status"></span>
+    <button id="light" class="idle" type="button" aria-label="切换面板展开/收起"></button>
     <span id="title">会话面板</span>
     <span id="count"></span>
   </div>
@@ -78,18 +112,46 @@
 <script>
 'use strict';
 const fs = require('node:fs');
+const nodePath = require('node:path');
 const { ipcRenderer } = require('electron');
 
 const SNAPSHOT_PATH = process.env.DSP_SNAPSHOT || '';
+const STATE_PATH = SNAPSHOT_PATH ? nodePath.join(nodePath.dirname(SNAPSHOT_PATH), 'ui-state.json') : '';
 const listEl = document.getElementById('list');
 const countEl = document.getElementById('count');
-const statusEl = document.getElementById('status');
+const lightEl = document.getElementById('light');
 const staleHintEl = document.getElementById('stale-hint');
 
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   ipcRenderer.send('panel:context-menu');
 });
+
+function readUiState() {
+  if (!STATE_PATH) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(STATE_PATH, 'utf8'));
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+/* --- collapse toggle ---------------------------------------------------- */
+
+let isCollapsed = readUiState().collapsed === true;
+function applyCollapsed(value, notifyMain) {
+  isCollapsed = value;
+  document.body.classList.toggle('collapsed', value);
+  if (notifyMain) ipcRenderer.send('panel:set-collapsed', value);
+  updateLight();
+}
+lightEl.addEventListener('click', () => applyCollapsed(!isCollapsed, true));
+// The main process already sized the window from ui-state.json at startup;
+// just mirror the class here.
+document.body.classList.toggle('collapsed', isCollapsed);
+
+/* --- rendering ----------------------------------------------------------- */
 
 function relativeTime(ts) {
   if (!ts) return '';
@@ -104,6 +166,32 @@ function relativeTime(ts) {
   return Math.floor(h / 24) + ' 天前';
 }
 
+let lastOverall = null;
+let lastCounts = { asking: 0, running: 0 };
+
+/** Urgency order: stale host > pending question > running turn > idle. */
+function overallState(sessions, stale) {
+  if (stale) return 'stale';
+  const asking = sessions.filter((s) => Array.isArray(s.pendingQuestions) && s.pendingQuestions.length).length;
+  const running = sessions.filter((s) => s.running).length;
+  lastCounts = { asking, running };
+  if (asking) return 'asking';
+  if (running) return 'running';
+  return 'idle';
+}
+
+function updateLight() {
+  const state = lastOverall || 'idle';
+  lightEl.className = state;
+  const action = isCollapsed ? '展开' : '收起';
+  let text;
+  if (state === 'stale') text = '宿主未响应 · 点击' + action;
+  else if (state === 'asking') text = lastCounts.asking + ' 个会话等待回答 · 点击' + action;
+  else if (state === 'running') text = lastCounts.running + ' 个会话运行中 · 点击' + action;
+  else text = '全部空闲 · 点击' + action;
+  lightEl.title = text;
+}
+
 function render(snapshot) {
   const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
   countEl.textContent = sessions.length ? sessions.length + ' 个会话' : '';
@@ -111,8 +199,9 @@ function render(snapshot) {
   const staleAfter = typeof snapshot.staleAfterMs === 'number' ? snapshot.staleAfterMs : 15000;
   const age = snapshot.updatedAt ? Date.now() - snapshot.updatedAt : Infinity;
   const stale = age > staleAfter;
-  statusEl.className = stale ? 'stale' : '';
   staleHintEl.style.display = stale ? 'block' : 'none';
+  lastOverall = overallState(sessions, stale);
+  updateLight();
 
   listEl.textContent = '';
   if (!sessions.length) {
@@ -207,30 +296,26 @@ function loadSnapshot() {
     if (text !== lastRenderedJson) {
       lastRenderedJson = text;
       snapshot = JSON.parse(text);
-      render(snapshot);
     } else {
-      // Same content: still refresh the stale indicator and relative times.
       snapshot = JSON.parse(text);
     }
   } catch {
-    if (lastRenderedJson !== '') {
-      lastRenderedJson = '';
-      render(null);
-    } else {
-      render(null);
-    }
+    lastRenderedJson = '';
+    render(null);
     return;
   }
-  if (snapshot) render(snapshot);
+  render(snapshot);
 }
 
+updateLight();
 if (!SNAPSHOT_PATH) {
   render(null);
 } else {
   loadSnapshot();
   // fs.watchFile polling keeps this independent of networked filesystems.
   fs.watchFile(SNAPSHOT_PATH, { interval: 1000 }, () => loadSnapshot());
-  // Relative times and the stale indicator need a repaint even without changes.
+  // Relative times, the stale indicator, and the light need a repaint even
+  // without snapshot changes.
   setInterval(loadSnapshot, 5000);
 }
 </script>
