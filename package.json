@@ -2,6 +2,7 @@
   "name": "dsh-desktop-session-panel",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Floating desktop session panel: an always-on-top desktop window mirroring live session facts, plus an in-app Session panel section.",
   "type": "module",
   "engines": { "dsh": "^0.3.0-rc.1" },
@@ -19,7 +20,8 @@
     "locale/*.json",
     "icon.svg",
     "docs",
-    "runtime"
+    "runtime",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
