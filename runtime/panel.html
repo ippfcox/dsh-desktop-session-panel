@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<title>desktop-session-panel</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden; background: transparent;
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+  }
+  #panel {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    border-radius: 12px; overflow: hidden;
+    background: rgba(22, 24, 30, 0.92); color: #e8eaed;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  @media (prefers-color-scheme: light) {
+    #panel { background: rgba(250, 250, 252, 0.94); color: #1f232a; border: 1px solid rgba(0, 0, 0, 0.12); }
+    .row:hover { background: rgba(0, 0, 0, 0.06); }
+  }
+  #header {
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 12px 7px; -webkit-app-region: drag; flex: none;
+  }
+  #status { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; flex: none; }
+  #status.stale { background: #d29922; }
+  #title { font-size: 12px; font-weight: 600; letter-spacing: 0.4px; opacity: 0.9; }
+  #count {
+    margin-left: auto; font-size: 10px; opacity: 0.55; flex: none;
+    -webkit-app-region: no-drag;
+  }
+  #list { flex: 1; overflow-y: auto; padding: 0 6px 8px; }
+  #list::-webkit-scrollbar { width: 6px; }
+  #list::-webkit-scrollbar-thumb { background: rgba(127, 127, 127, 0.35); border-radius: 3px; }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 6px; border-radius: 8px;
+  }
+  .row:hover { background: rgba(127, 127, 127, 0.14); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(127, 127, 127, 0.55); flex: none; }
+  .row.running .dot { background: #2f81f7; animation: pulse 1.6s ease-in-out infinite; }
+  .row.asking .dot { background: #d29922; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .main { flex: 1; min-width: 0; }
+  .name { font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 10px; opacity: 0.55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub.asking { opacity: 0.85; color: #d29922; }
+  .meta {
+    font-size: 10px; opacity: 0.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    display: flex; gap: 4px; align-items: center;
+  }
+  .meta .warn { color: #d29922; opacity: 1; font-weight: 600; }
+  @media (prefers-color-scheme: light) {
+    .sub.asking { color: #9a6700; }
+  }
+  .time { font-size: 10px; opacity: 0.5; flex: none; }
+  .time.asking { opacity: 0.9; color: #d29922; font-weight: 600; }
+  @media (prefers-color-scheme: light) {
+    .time.asking { color: #9a6700; }
+  }
+  #empty { padding: 14px 12px; font-size: 12px; opacity: 0.5; }
+  #stale-hint { padding: 4px 12px 8px; font-size: 10px; color: #d29922; display: none; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <div id="header">
+    <span id="status"></span>
+    <span id="title">会话面板</span>
+    <span id="count"></span>
+  </div>
+  <div id="list"></div>
+  <div id="stale-hint">宿主未响应，数据可能已过期</div>
+</div>
+<script>
+'use strict';
+const fs = require('node:fs');
+const { ipcRenderer } = require('electron');
+
+const SNAPSHOT_PATH = process.env.DSP_SNAPSHOT || '';
+const listEl = document.getElementById('list');
+const countEl = document.getElementById('count');
+const statusEl = document.getElementById('status');
+const staleHintEl = document.getElementById('stale-hint');
+
+document.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  ipcRenderer.send('panel:context-menu');
+});
+
+function relativeTime(ts) {
+  if (!ts) return '';
+  const diff = Math.max(0, Date.now() - ts);
+  const s = Math.floor(diff / 1000);
+  if (s < 10) return '刚刚';
+  if (s < 60) return s + ' 秒前';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + ' 分钟前';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' 小时前';
+  return Math.floor(h / 24) + ' 天前';
+}
+
+function render(snapshot) {
+  const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
+  countEl.textContent = sessions.length ? sessions.length + ' 个会话' : '';
+
+  const staleAfter = typeof snapshot.staleAfterMs === 'number' ? snapshot.staleAfterMs : 15000;
+  const age = snapshot.updatedAt ? Date.now() - snapshot.updatedAt : Infinity;
+  const stale = age > staleAfter;
+  statusEl.className = stale ? 'stale' : '';
+  staleHintEl.style.display = stale ? 'block' : 'none';
+
+  listEl.textContent = '';
+  if (!sessions.length) {
+    const empty = document.createElement('div');
+    empty.id = 'empty';
+    empty.textContent = snapshot ? '暂无会话' : '等待宿主数据…';
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const s of sessions) {
+    const questions = Array.isArray(s.pendingQuestions) ? s.pendingQuestions : [];
+    const asking = questions.length > 0;
+    const row = document.createElement('div');
+    row.className = 'row' + (asking ? ' asking' : s.running ? ' running' : '');
+
+    // Rich tooltip: everything about this session in one hover.
+    const tip = [s.title];
+    if (s.cwd) tip.push('目录: ' + s.cwd);
+    if (s.permissions) tip.push('权限: ' + s.permissions);
+    if (s.model) tip.push('模型: ' + s.model);
+    if (typeof s.contextPercent === 'number') tip.push('上下文: ' + s.contextPercent + '%');
+    if (typeof s.turns === 'number') tip.push('回合: ' + s.turns);
+    if (s.tokenUsage) {
+      tip.push('Tokens 入/出/缓存读: ' + s.tokenUsage.input + ' / ' + s.tokenUsage.output + ' / ' + s.tokenUsage.cacheRead);
+    }
+    if (s.lastPromptAt) tip.push('上次提问: ' + relativeTime(s.lastPromptAt));
+    if (s.goal) tip.push('目标: ' + s.goal);
+    if (s.planActive) tip.push('计划执行中');
+    if (s.todos) tip.push('待办: ' + s.todos.done + '/' + s.todos.total);
+    if (asking) tip.push('等待回答:\n' + questions.map((q) => q.question).join('\n'));
+    row.title = tip.join('\n');
+
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+
+    const main = document.createElement('div');
+    main.className = 'main';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = s.title || s.id;
+    main.appendChild(name);
+    if (asking) {
+      const sub = document.createElement('div');
+      sub.className = 'sub asking';
+      const first = questions[0];
+      sub.textContent = (first.header ? first.header + '：' : '') + first.question;
+      main.appendChild(sub);
+    } else if (s.cwd) {
+      const sub = document.createElement('div');
+      sub.className = 'sub';
+      sub.textContent = s.cwd;
+      main.appendChild(sub);
+    }
+    // Meta line: model · context% · turns · todos.
+    const metaParts = [];
+    if (s.model) metaParts.push({ text: s.model });
+    if (typeof s.contextPercent === 'number') {
+      metaParts.push({ text: '上下文 ' + s.contextPercent + '%', warn: s.contextPercent >= 80 });
+    }
+    if (typeof s.turns === 'number') metaParts.push({ text: s.turns + ' 回合' });
+    if (s.todos) metaParts.push({ text: '待办 ' + s.todos.done + '/' + s.todos.total });
+    if (metaParts.length) {
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      metaParts.forEach((part, index) => {
+        if (index > 0) meta.appendChild(document.createTextNode('·'));
+        const span = document.createElement('span');
+        span.textContent = part.text;
+        if (part.warn) span.className = 'warn';
+        meta.appendChild(span);
+      });
+      main.appendChild(meta);
+    }
+
+    const time = document.createElement('span');
+    time.className = 'time' + (asking ? ' asking' : '');
+    if (asking) time.textContent = questions.length > 1 ? '等待回答 ×' + questions.length : '等待回答';
+    else time.textContent = s.running ? '运行中' : relativeTime(s.updatedAt);
+
+    row.appendChild(dot);
+    row.appendChild(main);
+    row.appendChild(time);
+    listEl.appendChild(row);
+  }
+}
+
+let lastRenderedJson = '';
+function loadSnapshot() {
+  let snapshot = null;
+  try {
+    const text = fs.readFileSync(SNAPSHOT_PATH, 'utf8');
+    if (text !== lastRenderedJson) {
+      lastRenderedJson = text;
+      snapshot = JSON.parse(text);
+      render(snapshot);
+    } else {
+      // Same content: still refresh the stale indicator and relative times.
+      snapshot = JSON.parse(text);
+    }
+  } catch {
+    if (lastRenderedJson !== '') {
+      lastRenderedJson = '';
+      render(null);
+    } else {
+      render(null);
+    }
+    return;
+  }
+  if (snapshot) render(snapshot);
+}
+
+if (!SNAPSHOT_PATH) {
+  render(null);
+} else {
+  loadSnapshot();
+  // fs.watchFile polling keeps this independent of networked filesystems.
+  fs.watchFile(SNAPSHOT_PATH, { interval: 1000 }, () => loadSnapshot());
+  // Relative times and the stale indicator need a repaint even without changes.
+  setInterval(loadSnapshot, 5000);
+}
+</script>
+</body>
+</html>

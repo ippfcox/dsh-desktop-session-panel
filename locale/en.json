@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Desktop session panel",
+    "description": "Mirrors live session facts (title, working directory, running state) into an always-on-top desktop window visible even when the DSH window is minimized, and into a Session panel section inside the app.",
+    "detail": "docs/DETAIL.md"
+  }
+}

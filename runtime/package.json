@@ -1,0 +1,7 @@
+{
+  "name": "dsh-desktop-session-panel-helper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Electron helper window of the desktop session panel. No type field on purpose: the bundle root is ESM, this directory must stay CommonJS for Electron.",
+  "main": "helper-main.js"
+}

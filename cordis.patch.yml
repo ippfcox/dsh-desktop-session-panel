@@ -1,0 +1,4 @@
+- insert:
+    - id: desktop-session-panel
+      name: 'dsh-desktop-session-panel'
+      config: {}
