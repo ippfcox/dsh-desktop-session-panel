@@ -16,10 +16,11 @@
  *   DSP_HEIGHT     window height in px
  *   DSP_HOST_PID   the DSH host process id; the helper quits when it dies
  *
- * UI state (collapsed flag + last expanded/collapsed position) persists in
- * `ui-state.json` next to the snapshot file, so the window reopens the way
- * the user left it. Dragging the window within SNAP_MARGIN px of a work-area
- * edge snaps it flush to that edge (or corner) after the drag settles.
+ * Collapse: shrinking keeps the window's top-left fixed, so the header light
+ * stays in place; the window becomes a small rounded square holding only the
+ * light. The position never jumps. UI state (collapsed flag + top-left
+ * position) persists in `ui-state.json` next to the snapshot file. Dragging
+ * within SNAP_MARGIN px of a work-area edge snaps the window flush to it.
  */
 const { app, BrowserWindow, Menu, screen, ipcMain } = require('electron');
 const fs = require('node:fs');
@@ -32,7 +33,7 @@ const MARGIN = Math.max(0, Number(process.env.DSP_MARGIN) || 24);
 const WIDTH = Math.min(800, Math.max(220, Number(process.env.DSP_WIDTH) || 320));
 const HEIGHT = Math.min(900, Math.max(140, Number(process.env.DSP_HEIGHT) || 300));
 const HOST_PID = Number(process.env.DSP_HOST_PID) || 0;
-const COLLAPSED_SIZE = 36;
+const COLLAPSED_SIZE = 40;
 const SNAP_MARGIN = 36;
 
 let win = null;
@@ -85,52 +86,26 @@ function clampBounds(b, area) {
   };
 }
 
-/** Where the collapsed circle sits: the screen-corner region the window lives in. */
-function collapseAnchor(b, area) {
-  const cx = b.x + b.width / 2;
-  const cy = b.y + b.height / 2;
-  return {
-    x: cx >= area.x + area.width / 2
-      ? area.x + area.width - COLLAPSED_SIZE - MARGIN
-      : area.x + MARGIN,
-    y: cy >= area.y + area.height / 2
-      ? area.y + area.height - COLLAPSED_SIZE - MARGIN
-      : area.y + MARGIN,
-  };
+/** Saved top-left position, if present. */
+function savedPosition() {
+  const st = readState();
+  const x = Number(st.x);
+  const y = Number(st.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x: Math.round(x), y: Math.round(y) };
 }
 
-function initialBounds() {
-  const st = readState();
+function boundsFor(isCollapsed) {
   const area = workArea();
-  if (collapsed) {
-    let pos = null;
-    if (Number.isFinite(Number(st.cx)) && Number.isFinite(Number(st.cy))) {
-      pos = { x: Number(st.cx), y: Number(st.cy) };
-    } else {
-      pos = cornerPosition(COLLAPSED_SIZE, COLLAPSED_SIZE);
-    }
-    return clampBounds({ ...pos, width: COLLAPSED_SIZE, height: COLLAPSED_SIZE }, area);
-  }
-  let pos = null;
-  if (Number.isFinite(Number(st.ex)) && Number.isFinite(Number(st.ey))) {
-    const candidate = { x: Number(st.ex), y: Number(st.ey), width: WIDTH, height: HEIGHT };
-    // Accept the saved position only while it still fits fully on screen.
-    const areaRight = area.x + area.width;
-    const areaBottom = area.y + area.height;
-    if (
-      candidate.x >= area.x - 4 && candidate.y >= area.y - 4 &&
-      candidate.x + WIDTH <= areaRight + 4 && candidate.y + HEIGHT <= areaBottom + 4
-    ) {
-      pos = candidate;
-    }
-  }
-  if (!pos) pos = cornerPosition(WIDTH, HEIGHT);
-  return clampBounds(pos, area);
+  const w = isCollapsed ? COLLAPSED_SIZE : WIDTH;
+  const h = isCollapsed ? COLLAPSED_SIZE : HEIGHT;
+  const pos = savedPosition() || cornerPosition(w, h);
+  return clampBounds({ x: pos.x, y: pos.y, width: w, height: h }, area);
 }
 
 app.whenReady().then(() => {
   collapsed = readState().collapsed === true;
-  const bounds = initialBounds();
+  const bounds = boundsFor(collapsed);
   win = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
@@ -160,7 +135,7 @@ app.whenReady().then(() => {
   });
 
   // Drag settling: snap flush to the nearest work-area edge/corner, then
-  // persist the final position so the window reopens where it was left.
+  // persist the final top-left so the window reopens where it was left.
   win.on('moved', () => {
     if (moveTimer) clearTimeout(moveTimer);
     moveTimer = setTimeout(() => {
@@ -181,8 +156,7 @@ app.whenReady().then(() => {
       if (snapX !== b.x || snapY !== b.y) {
         win.setBounds({ x: snapX, y: snapY, width: b.width, height: b.height }, false);
       }
-      if (collapsed) writeState({ cx: snapX, cy: snapY });
-      else writeState({ ex: snapX, ey: snapY });
+      writeState({ x: snapX, y: snapY });
     }, 250);
   });
 
@@ -194,20 +168,14 @@ app.whenReady().then(() => {
     if (next === collapsed) return;
     collapsed = next;
     const area = workArea();
-    if (next) {
-      const anchor = collapseAnchor(win.getBounds(), area);
-      writeState({ collapsed: true, cx: anchor.x, cy: anchor.y });
-      win.setBounds({ x: anchor.x, y: anchor.y, width: COLLAPSED_SIZE, height: COLLAPSED_SIZE }, true);
-    } else {
-      const st = readState();
-      let pos = null;
-      if (Number.isFinite(Number(st.ex)) && Number.isFinite(Number(st.ey))) {
-        pos = clampBounds({ x: Number(st.ex), y: Number(st.ey), width: WIDTH, height: HEIGHT }, area);
-      } else {
-        pos = cornerPosition(WIDTH, HEIGHT);
-      }
-      win.setBounds({ ...pos, width: WIDTH, height: HEIGHT }, true);
-    }
+    const b = win.getBounds();
+    // The top-left never moves: the window shrinks/grows around it, so the
+    // header light stays visually in place.
+    const w = next ? COLLAPSED_SIZE : WIDTH;
+    const h = next ? COLLAPSED_SIZE : HEIGHT;
+    const target = clampBounds({ x: b.x, y: b.y, width: w, height: h }, area);
+    writeState({ collapsed: next, x: target.x, y: target.y });
+    win.setBounds(target, true);
   });
   ipcMain.on('panel:context-menu', () => {
     if (!win || win.isDestroyed()) return;
