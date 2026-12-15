@@ -16,7 +16,81 @@ window.__ModuleLoader__.load({
     const isZh =
       typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.startsWith('zh');
 
-    const ROUTE = '/dsh-desktop-session-panel/snapshot';
+    const ROUTE_BASE = '/api/desktop-session-panel';
+    const ROUTE = ROUTE_BASE + '/snapshot';
+
+    // --- jump/current bridge ------------------------------------------------
+    // Invisible always-mounted component. It executes jump requests written by
+    // the desktop panel window (row click -> helper -> host file -> this poll)
+    // by navigating the main view, and reports which session the main view is
+    // currently showing so the desktop panel can highlight that row.
+    let bridgeCtx = null;
+    let sessionsSvc = null;
+
+    function Bridge() {
+      useEffect(() => {
+        let alive = true;
+        let lastJumpId = '';
+        let lastReported; // undefined = never reported yet
+        const post = async (path, payload) => {
+          try {
+            await fetch(ROUTE_BASE + path, {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+          } catch {
+            /* host unreachable; the next tick retries */
+          }
+        };
+        const navigate = (sessionId) => {
+          try {
+            const ws = bridgeCtx?.get?.('uiWorkspace') ?? bridgeCtx?.uiWorkspace;
+            ws?.openSession?.(String(sessionId));
+          } catch {
+            /* navigation unavailable in this build */
+          }
+        };
+        const tick = async () => {
+          if (!alive) return;
+          // 1. jump requests from the desktop window.
+          try {
+            const res = await fetch(ROUTE_BASE + '/bridge', { credentials: 'include' });
+            if (res.ok) {
+              const json = await res.json();
+              const jump = json?.jump;
+              if (jump?.id && jump.id !== lastJumpId) {
+                lastJumpId = jump.id;
+                navigate(jump.sessionId);
+                post('/jump-consume', { id: jump.id });
+              }
+            }
+          } catch {
+            /* host unreachable */
+          }
+          // 2. report the session currently open in the main view.
+          try {
+            const entry = Object.entries(sessionsSvc?.list?.getSnapshot?.()?.byId ?? {})
+              .find(([, row]) => (row?.retainedBy?.mainView ?? 0) > 0);
+            const id = entry?.[0] ?? '';
+            if (id !== lastReported) {
+              lastReported = id;
+              post('/current', { sessionId: id });
+            }
+          } catch {
+            /* sessions store unavailable */
+          }
+        };
+        tick();
+        const timer = setInterval(tick, 1500);
+        return () => {
+          alive = false;
+          clearInterval(timer);
+        };
+      }, []);
+      return null;
+    }
 
     const STATUS_COLOR = {
       blocked: '#d29922',
@@ -129,8 +203,10 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'sessions'],
       apply(ctx) {
+        bridgeCtx = ctx;
+        sessionsSvc = ctx.sessions;
         ctx.slots.inject('conversation.session.panel.section', () =>
           ctx.slots.register(
             {
@@ -140,6 +216,19 @@ window.__ModuleLoader__.load({
               label: () => (isZh ? '桌面面板' : 'Desktop panel'),
             },
             DesktopPanelSection,
+          ),
+        );
+        // The bridge rides the shell overlay so it stays mounted (and the jump
+        // channel alive) whether or not the session panel is open.
+        ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register(
+            {
+              name: 'shell.overlay',
+              id: 'desktop-panel-bridge',
+              order: 95,
+              label: () => (isZh ? '桌面面板桥接' : 'Desktop panel bridge'),
+            },
+            Bridge,
           ),
         );
       },

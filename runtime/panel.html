@@ -69,9 +69,17 @@
   #list::-webkit-scrollbar-thumb { background: rgba(127, 127, 127, 0.35); border-radius: 3px; }
   .row {
     padding: 6px; border-radius: 9px;
+    cursor: pointer;
+    border-left: 3px solid transparent;
     transition: background 0.15s ease;
   }
   .row:hover { background: rgba(127, 127, 127, 0.14); }
+  /* The session currently open in the DSH main view (reported back by the
+     in-app bridge component). */
+  .row.current { border-left-color: #2f81f7; background: rgba(47, 129, 247, 0.10); }
+  @media (prefers-color-scheme: light) {
+    .row.current { background: rgba(9, 105, 218, 0.08); }
+  }
   .line1 { display: flex; align-items: center; gap: 8px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(127, 127, 127, 0.55); flex: none; }
   .row.blocked .dot { background: #d29922; animation: pulse 1.2s ease-in-out infinite; }
@@ -265,6 +273,7 @@ let lastOverall = null;
 function render(snapshot) {
   const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
   countEl.textContent = sessions.length ? sessions.length + ' 个会话' : '';
+  const currentId = (snapshot && typeof snapshot.currentSessionId === 'string') ? snapshot.currentSessionId : '';
 
   const staleAfter = typeof snapshot.staleAfterMs === 'number' ? snapshot.staleAfterMs : 15000;
   const age = snapshot.updatedAt ? Date.now() - snapshot.updatedAt : Infinity;
@@ -285,6 +294,10 @@ function render(snapshot) {
     const status = STATUS_TEXT[s.status] ? s.status : 'idle';
     const row = document.createElement('div');
     row.className = 'row ' + status;
+    if (currentId && s.id === currentId) row.classList.add('current');
+    row.addEventListener('click', () => {
+      if (s.id) ipcRenderer.send('panel:jump', s.id);
+    });
 
     // Rich tooltip: everything about this session in one hover.
     const tip = [s.title + (s.kind === 'sub' ? '（子代理）' : '')];
@@ -304,6 +317,7 @@ function render(snapshot) {
     if (s.todos) tip.push('待办: ' + s.todos.done + '/' + s.todos.total);
     if (s.detail) tip.push(s.detail);
     if (s.preview) tip.push('进展:\n' + s.preview);
+    tip.push('点击跳转到该会话');
     row.title = tip.join('\n');
 
     const line1 = document.createElement('div');

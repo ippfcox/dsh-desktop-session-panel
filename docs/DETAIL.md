@@ -62,12 +62,31 @@
 
 桌面窗口需要一个 Electron 可执行文件。解析顺序：`config.json` 的 `electronPath` → 环境变量 `DSH_DESKTOP_PANEL_ELECTRON_PATH` → `~/.dsh/electron/`（dsh-pet 插件下载 Electron 时就落在这里，已存在则直接复用）。都找不到时桌面窗口保持关闭，只打一条警告，应用内分区不受影响。
 
+## 跳转与高亮桥接（v0.3.0）
+
+桌面窗口是独立 Electron 进程，DSH 主窗口导航是应用内 `uiWorkspace` 服务的能力，两者之间用文件桥 + 应用内桥接组件打通：
+
+**桌面 → 应用（点击跳转）**：
+1. 面板行点击 → `ipcRenderer.send('panel:jump', sessionId)`；
+2. helper 主进程原子写 `~/.dsh/dsh-desktop-session-panel/jump-request.json`（含唯一 id）；
+3. 宿主 `GET /api/desktop-session-panel/bridge` 路由把它喂给应用内桥接组件；
+4. 桥接组件（注册在 `shell.overlay` 的隐形常驻组件，1.5s 轮询）调 `uiWorkspace.openSession(sessionId)` 导航主视图，然后 `POST /jump-consume` 凭 id 消费掉请求。
+
+**应用 → 桌面（当前会话高亮）**：
+- 桥接组件从 sessions 服务的 `list.getSnapshot().byId` 里找 `retainedBy.mainView > 0` 的会话（与 dsh-session-board 同款探测），变化时 `POST /current` 回传宿主；
+- 宿主把 `currentSessionId` 写进快照（仅当该会话仍被跟踪）；
+- 桌面面板给对应行加蓝色左边条高亮——点击跳转后约 1-3 秒内该行会亮起来，形成闭环反馈。
+
+桥接组件渲染为空（`return null`），不占任何界面；轮询失败静默重试。
+
+HTTP 路由经 `connection.fetch.register` 注册（与 dsh-session-board 同款机制）。注意：connection 服务校验路由**必须以 `/api/` 开头**，且各路径段只允许 `[A-Za-z0-9_$.-]`，否则报 `invalid exact Fetch route` 并使插件激活失败。
+
 ## 已知限制
 
 - 桌面窗口是插件自拉的独立 Electron 进程（社区变通方案，非 DSH 官方扩展点），内存占用约 100–200MB；DSH Desktop 升级后若行为变化需要跟随调整。
 - 只在 DSH Desktop 应用内启动桌面窗口；`dsh web` 等纯 Node 宿主下只有应用内分区。
 - 置顶/拖拽等窗口行为依赖 Electron 平台实现，Linux Wayland 下可能不可用。
-- 点击行跳转会话暂不支持：跳转需要应用内 `uiWorkspace` 服务，桌面 helper 是独立进程，需要额外的宿主桥接（后续版本考虑用"跳转请求文件"桥接）。
-- "当前会话高亮"同理暂不支持（应用内视图状态，宿主流不可见）。
+- 跳转依赖应用内 `uiWorkspace.openSession`（dsh-session-board 同款 API）；若未来 DSH 改名该服务，跳转会静默失效（高亮不受影响）。
+- 桥接轮询 1.5s，跳转/高亮有 1-3 秒延迟；宿主重启后高亮要等桥接组件下次上报才恢复。
 - 预览刷新节奏受快照 tick 限制（活跃时 1s），无法做到主界面逐帧同步。
 - 火山方舟/DeepSeek 余额等厂商特定统计未移植（本环境 provider 不适用）。

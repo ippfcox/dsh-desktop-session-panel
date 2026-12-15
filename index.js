@@ -3,7 +3,7 @@
  *
  * Collects live session facts (title, working directory, status, live preview,
  * task timing) and publishes them two ways:
- *   1. an HTTP route (`/dsh-desktop-session-panel/snapshot`) the in-app Session
+ *   1. an HTTP route (`/api/desktop-session-panel/snapshot`) the in-app Session
  *      panel section fetches, and
  *   2. a snapshot file the desktop helper window reads.
  *
@@ -36,13 +36,15 @@
  * watched by the helper, so data updates need no restart.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_ROOT = dirname(fileURLToPath(import.meta.url));
-const ROUTE_SEGMENT = '/dsh-desktop-session-panel';
+// connection.fetch routes must live under `/api/` (validated by the
+// connection service: `endpointFromPath("/api", path)`).
+const ROUTE_SEGMENT = '/api/desktop-session-panel';
 const HELPER_MAIN = join(PACKAGE_ROOT, 'runtime', 'helper-main.js');
 const STALE_AFTER_MS = 15_000;
 const MAX_RESTART_FAILURES = 8;
@@ -50,7 +52,7 @@ const STABLE_RUN_MS = 180_000;
 const PREVIEW_CAP = 400;
 const ACTIVE_TICK_MS = 1000;
 
-export const inject = ['sessions', 'sessionTitle', 'workingDirectory', 'sessionProjections', 'agents', 'sessionQuery'];
+export const inject = ['sessions', 'sessionTitle', 'workingDirectory', 'sessionProjections', 'agents', 'sessionQuery', 'connection'];
 
 function dshHome() {
   const home = process.env.USERPROFILE || process.env.HOME || homedir();
@@ -125,6 +127,11 @@ export function apply(ctx) {
   mkdirSync(dataDir, { recursive: true });
   const snapshotPath = join(dataDir, 'snapshot.json');
   const configPath = join(dataDir, 'config.json');
+  const jumpRequestPath = join(dataDir, 'jump-request.json');
+
+  // Session currently open in the DSH main view, reported by the in-app bridge
+  // component; surfaced in the snapshot so the desktop panel can highlight it.
+  let currentSessionId = '';
 
   const info = (message) => ctx.logger?.info?.(`[desktop-session-panel] ${message}`);
   const warn = (message) => ctx.logger?.warn?.(`[desktop-session-panel] ${message}`);
@@ -612,6 +619,9 @@ export function apply(ctx) {
       updatedAt: Date.now(),
       staleAfterMs: STALE_AFTER_MS,
       host: { pid: process.pid, desktop: isDesktopHost },
+      // Session open in the DSH main view (reported by the in-app bridge);
+      // only kept while that session is still tracked.
+      currentSessionId: currentSessionId && liveIds.has(currentSessionId) ? currentSessionId : null,
       sessions: sessions.slice(0, readConfig().maxSessions),
     };
     return JSON.stringify(snapshot);
@@ -629,32 +639,100 @@ export function apply(ctx) {
 
   // --- HTTP route for the in-app Session panel section ----------------------
 
-  // webServer is optional: compositions without it keep the plugin active
-  // (the desktop window does not need it); the route simply never registers.
-  ctx.inject(['webServer'], () => {
+  // Routes go through `connection.fetch` — the registry the Desktop app's HTTP
+  // server actually serves (the same mechanism dsh-session-board uses). The
+  // `webServer` service is not part of the Desktop composition, so routes
+  // registered there would silently never appear.
+  {
     ctx.effect(
       () =>
-        ctx.webServer.register({
-          kind: 'exact',
+        ctx.connection.fetch.register({
           path: `${ROUTE_SEGMENT}/snapshot`,
-          handler: (req, res) => {
+          methods: ['GET'],
+          fetch: () => {
             try {
-              const json = buildSnapshotJson();
-              res.writeHead(200, {
-                'content-type': 'application/json; charset=utf-8',
-                'cache-control': 'no-store',
+              return new Response(buildSnapshotJson(), {
+                headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
               });
-              res.end(json);
             } catch (e) {
               warn(`snapshot route failed: ${e instanceof Error ? e.message : String(e)}`);
-              if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
-              res.end('{"sessions":[]}');
+              return new Response('{"sessions":[]}', { status: 500, headers: { 'content-type': 'application/json' } });
             }
           },
         }),
       'desktop-session-panel: snapshot route',
     );
-  });
+
+    // Bridge routes: the desktop helper writes jump requests to a file; the
+    // in-app bridge component polls `/bridge`, navigates the main view, and
+    // consumes the request. `/current` carries the main view's session back
+    // so the desktop panel can highlight the row being viewed.
+    ctx.effect(
+      () =>
+        ctx.connection.fetch.register({
+          path: `${ROUTE_SEGMENT}/bridge`,
+          methods: ['GET'],
+          fetch: () => {
+            let jump = null;
+            try {
+              const raw = JSON.parse(readFileSync(jumpRequestPath, 'utf8'));
+              if (raw && typeof raw.sessionId === 'string' && raw.sessionId) {
+                jump = { id: String(raw.id ?? ''), sessionId: raw.sessionId };
+              }
+            } catch {
+              /* no pending jump */
+            }
+            return Response.json({ jump, current: currentSessionId || null });
+          },
+        }),
+      'desktop-session-panel: bridge route',
+    );
+
+    ctx.effect(
+      () =>
+        ctx.connection.fetch.register({
+          path: `${ROUTE_SEGMENT}/jump-consume`,
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: async (request) => {
+            let body = {};
+            try {
+              body = await request.json();
+            } catch {
+              /* treat as empty */
+            }
+            try {
+              const raw = JSON.parse(readFileSync(jumpRequestPath, 'utf8'));
+              if (String(raw?.id ?? '') === String(body?.id ?? '')) unlinkSync(jumpRequestPath);
+            } catch {
+              /* already consumed or replaced by a newer request */
+            }
+            return Response.json({ ok: true });
+          },
+        }),
+      'desktop-session-panel: jump-consume route',
+    );
+
+    ctx.effect(
+      () =>
+        ctx.connection.fetch.register({
+          path: `${ROUTE_SEGMENT}/current`,
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: async (request) => {
+            let body = {};
+            try {
+              body = await request.json();
+            } catch {
+              /* treat as empty */
+            }
+            currentSessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+            return Response.json({ ok: true });
+          },
+        }),
+      'desktop-session-panel: current route',
+    );
+  }
 
   // --- desktop helper lifecycle --------------------------------------------
 

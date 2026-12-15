@@ -21,6 +21,10 @@
  * light. The position never jumps. UI state (collapsed flag + top-left
  * position) persists in `ui-state.json` next to the snapshot file. Dragging
  * within SNAP_MARGIN px of a work-area edge snaps the window flush to it.
+ *
+ * Jump bridge: clicking a session row writes `jump-request.json` next to the
+ * snapshot file; the host plugin serves it to the in-app bridge component,
+ * which navigates the DSH main view to that session.
  */
 const { app, BrowserWindow, Menu, screen, ipcMain } = require('electron');
 const fs = require('node:fs');
@@ -176,6 +180,24 @@ app.whenReady().then(() => {
     const target = clampBounds({ x: b.x, y: b.y, width: w, height: h }, area);
     writeState({ collapsed: next, x: target.x, y: target.y });
     win.setBounds(target, true);
+  });
+  // Jump bridge: the renderer asks to open a session in the DSH main window;
+  // the host plugin picks the request up from this file and navigates the app.
+  ipcMain.on('panel:jump', (_event, sessionId) => {
+    if (!SNAPSHOT_PATH || typeof sessionId !== 'string' || !sessionId) return;
+    try {
+      const target = path.join(path.dirname(SNAPSHOT_PATH), 'jump-request.json');
+      const payload = JSON.stringify({
+        id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+        sessionId,
+        ts: Date.now(),
+      });
+      const tmp = target + '.tmp';
+      fs.writeFileSync(tmp, payload, 'utf8');
+      fs.renameSync(tmp, target);
+    } catch {
+      /* best effort; a lost jump just does nothing */
+    }
   });
   ipcMain.on('panel:context-menu', () => {
     if (!win || win.isDestroyed()) return;
