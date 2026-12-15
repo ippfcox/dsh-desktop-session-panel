@@ -21,6 +21,9 @@
  * light. The position never jumps. UI state (collapsed flag + top-left
  * position) persists in `ui-state.json` next to the snapshot file. Dragging
  * within SNAP_MARGIN px of a work-area edge snaps the window flush to it.
+ * Snapping is per-display: the window snaps to the edges of whichever screen
+ * it currently sits on (secondary screens included), and saved positions are
+ * clamped to the screen they belong to.
  *
  * Jump bridge: clicking a session row writes `jump-request.json` next to the
  * snapshot file; the host plugin serves it to the in-app bridge component,
@@ -71,6 +74,21 @@ function workArea() {
   return screen.getPrimaryDisplay().workArea;
 }
 
+/**
+ * The display whose work area should govern the given bounds — i.e. the screen
+ * the window actually sits on. Snapping/clamping against the primary display
+ * alone would yank a window parked on a secondary screen back to the primary
+ * edge (its distance to the primary edge is negative, which reads as "inside
+ * the snap margin").
+ */
+function displayFor(bounds) {
+  try {
+    return screen.getDisplayMatching(bounds) ?? screen.getPrimaryDisplay();
+  } catch {
+    return screen.getPrimaryDisplay();
+  }
+}
+
 function cornerPosition(w, h) {
   const area = workArea();
   const left = CORNER.includes('left');
@@ -100,11 +118,16 @@ function savedPosition() {
 }
 
 function boundsFor(isCollapsed) {
-  const area = workArea();
   const w = isCollapsed ? COLLAPSED_SIZE : WIDTH;
   const h = isCollapsed ? COLLAPSED_SIZE : HEIGHT;
-  const pos = savedPosition() || cornerPosition(w, h);
-  return clampBounds({ x: pos.x, y: pos.y, width: w, height: h }, area);
+  const saved = savedPosition();
+  if (saved) {
+    // Clamp to the screen the saved position belongs to (may be secondary).
+    const area = displayFor({ x: saved.x, y: saved.y, width: 1, height: 1 }).workArea;
+    return clampBounds({ x: saved.x, y: saved.y, width: w, height: h }, area);
+  }
+  const pos = cornerPosition(w, h);
+  return clampBounds({ x: pos.x, y: pos.y, width: w, height: h }, workArea());
 }
 
 app.whenReady().then(() => {
@@ -145,8 +168,9 @@ app.whenReady().then(() => {
     moveTimer = setTimeout(() => {
       moveTimer = null;
       if (!win || win.isDestroyed()) return;
-      const area = workArea();
       const b = win.getBounds();
+      // Snap against the screen the window settled on, not the primary one.
+      const area = displayFor(b).workArea;
       const distLeft = b.x - area.x;
       const distRight = area.x + area.width - (b.x + b.width);
       const distTop = b.y - area.y;
@@ -171,8 +195,9 @@ app.whenReady().then(() => {
     const next = Boolean(want);
     if (next === collapsed) return;
     collapsed = next;
-    const area = workArea();
     const b = win.getBounds();
+    // Shrink/grow against the screen the window is on (may be secondary).
+    const area = displayFor(b).workArea;
     // The top-left never moves: the window shrinks/grows around it, so the
     // header light stays visually in place.
     const w = next ? COLLAPSED_SIZE : WIDTH;
