@@ -18,6 +18,15 @@ window.__ModuleLoader__.load({
 
     const ROUTE = '/dsh-desktop-session-panel/snapshot';
 
+    const STATUS_COLOR = {
+      blocked: '#d29922',
+      running: '#2f81f7',
+      failed: '#f85149',
+      working: '#a371f7',
+    };
+    const STATUS_LABEL_ZH = { blocked: '等待中', running: '运行中', failed: '失败', working: '后台' };
+    const STATUS_LABEL_EN = { blocked: 'waiting', running: 'running', failed: 'failed', working: 'background' };
+
     function DesktopPanelSection() {
       const [snapshot, setSnapshot] = useState(null);
 
@@ -49,16 +58,35 @@ window.__ModuleLoader__.load({
         'div',
         { style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '2px 0' } },
         sessions.map((session) => {
+          const status = STATUS_COLOR[session.status] ? session.status : 'idle';
           const questions = Array.isArray(session.pendingQuestions) ? session.pendingQuestions : [];
-          const asking = questions.length > 0;
+          const tip = [session.title, session.cwd, session.detail, session.preview].filter(Boolean);
+          let trailing = null;
+          if (status === 'blocked') {
+            trailing = h(
+              'span',
+              {
+                'data-row-part': 'trailing',
+                style: { fontSize: 11, color: STATUS_COLOR.blocked, fontWeight: 600, flex: 'none' },
+              },
+              String(session.detail).startsWith('审批')
+                ? isZh ? '待审批' : 'approval'
+                : questions.length > 1
+                  ? (isZh ? '等待回答 ×' : 'waiting ×') + questions.length
+                  : isZh ? '等待回答' : 'waiting',
+            );
+          } else if (status !== 'idle') {
+            trailing = h('span', {
+              'data-row-part': 'trailing',
+              style: { fontSize: 11, color: STATUS_COLOR[status], flex: 'none' },
+            }, isZh ? STATUS_LABEL_ZH[status] : STATUS_LABEL_EN[status]);
+          }
           return h(
             'div',
             {
               key: session.id,
               'data-session-panel-row': '',
-              title: [session.title, session.cwd, asking ? questions.map((q) => q.question).join('\n') : '']
-                .filter(Boolean)
-                .join('\n'),
+              title: tip.join('\n'),
               style: {
                 display: 'flex',
                 alignItems: 'center',
@@ -76,11 +104,7 @@ window.__ModuleLoader__.load({
                 height: 8,
                 borderRadius: '50%',
                 flex: 'none',
-                background: asking
-                  ? '#d29922'
-                  : session.running
-                    ? '#2f81f7'
-                    : 'rgba(128, 128, 128, 0.5)',
+                background: STATUS_COLOR[status] || 'rgba(128, 128, 128, 0.5)',
               },
             }),
             h(
@@ -96,26 +120,9 @@ window.__ModuleLoader__.load({
                 },
               },
               session.title || session.id,
+              session.kind === 'sub' ? h('span', { style: { fontSize: 10, opacity: 0.6 } }, isZh ? '（子）' : ' (sub)') : null,
             ),
-            asking
-              ? h(
-                  'span',
-                  {
-                    'data-row-part': 'trailing',
-                    style: { fontSize: 11, color: '#d29922', fontWeight: 600, flex: 'none' },
-                  },
-                  questions.length > 1
-                    ? (isZh ? '等待回答 ×' : 'waiting ×') + questions.length
-                    : isZh
-                      ? '等待回答'
-                      : 'waiting',
-                )
-              : session.running
-                ? h('span', {
-                    'data-row-part': 'trailing',
-                    style: { fontSize: 11, opacity: 0.6, flex: 'none' },
-                  }, isZh ? '运行中' : 'running')
-                : null,
+            trailing,
           );
         }),
       );

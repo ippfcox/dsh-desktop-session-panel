@@ -1,15 +1,31 @@
 /**
  * Host half of the desktop session panel bundle.
  *
- * Collects live session facts (title, working directory, running state, last
- * activity) and publishes them two ways:
+ * Collects live session facts (title, working directory, status, live preview,
+ * task timing) and publishes them two ways:
  *   1. an HTTP route (`/dsh-desktop-session-panel/snapshot`) the in-app Session
  *      panel section fetches, and
  *   2. a snapshot file the desktop helper window reads.
  *
+ * Status model (learned from dsh-session-board, by courtesy):
+ *   blocked  — an approval or user question is waiting (observe-only waterfall
+ *              wrappers around `approval/request` and `user-questions/request`)
+ *   running  — a live agent whose status is 'running' (agent registry) or a
+ *              turn observed open via durable `turn/start` events
+ *   failed   — the last observed `agent/error` / `api-session/error`, until
+ *              the session runs again
+ *   working  — the turn ended but background jobs owned by the session run on
+ *   idle     — everything else
+ *
+ * Live preview: `agent/assistant-stream` (process-local streaming frames) is
+ * folded into per-session reasoning/answer text; durable events (assistant/
+ * user messages, tool calls/results) feed an activity tail. Running sessions
+ * that were already active when the plugin loaded get their preview seeded
+ * once from the tail of their own log (`sessionQuery`).
+ *
  * The desktop helper is a separate Electron process (the DSH host itself runs
  * as plain Node even inside the Desktop app, so it cannot create OS windows).
- * The helper is reused-from `~/.dsh/electron` when present (dsh-pet downloads
+ * The helper is reused from `~/.dsh/electron` when present (dsh-pet downloads
  * it there); otherwise this plugin degrades gracefully and keeps serving the
  * in-app section.
  *
@@ -31,8 +47,10 @@ const HELPER_MAIN = join(PACKAGE_ROOT, 'runtime', 'helper-main.js');
 const STALE_AFTER_MS = 15_000;
 const MAX_RESTART_FAILURES = 8;
 const STABLE_RUN_MS = 180_000;
+const PREVIEW_CAP = 400;
+const ACTIVE_TICK_MS = 1000;
 
-export const inject = ['sessions', 'sessionTitle', 'workingDirectory', 'sessionProjections'];
+export const inject = ['sessions', 'sessionTitle', 'workingDirectory', 'sessionProjections', 'agents', 'sessionQuery'];
 
 function dshHome() {
   const home = process.env.USERPROFILE || process.env.HOME || homedir();
@@ -62,6 +80,45 @@ function clampNumber(value, min, max, fallback) {
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
 }
+
+function safe(fn, fallback) {
+  try {
+    const v = fn();
+    return v === undefined ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+// Semantic text from message content blocks (text + reasoning; tool-call blocks are skipped).
+const blocksText = (content) =>
+  Array.isArray(content)
+    ? content
+        .map((b) =>
+          b && typeof b === 'object'
+            ? String(b.type === 'text' ? (b.text ?? '') : b.type === 'reasoning' ? (b.text ?? b.summary ?? '') : '')
+            : '',
+        )
+        .filter(Boolean)
+        .join(' ')
+    : '';
+
+// Tail window: strip emphasis markers, keep line breaks, cap to the newest chars.
+const tailText = (value, cap) => {
+  const text = String(value ?? '').replaceAll('**', '').replace(/\r/g, '').trim();
+  return text ? text.slice(-cap) : '';
+};
+
+// Text-only content of an assistant message: the answer/summary, reasoning excluded.
+const answerText = (content) =>
+  Array.isArray(content)
+    ? content.map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
+    : '';
+
+const latestTime = (...values) => {
+  const latest = Math.max(0, ...values.map((value) => Number(value) || 0));
+  return latest || null;
+};
 
 export function apply(ctx) {
   const dataDir = join(dshHome(), 'dsh-desktop-session-panel');
@@ -101,10 +158,8 @@ export function apply(ctx) {
   const lastEventTime = new Map();
   /**
    * Turn-run state per session, driven by durable turn events: `turn/start`
-   * marks running, `turn/end` clears it. Default false: a live agent existing
-   * is NOT "running" (agents persist while idle), and events seen before this
-   * plugin activated are missed until the session's next turn — an
-   * under-report we accept instead of the old over-report.
+   * marks running, `turn/end` clears it. Complements the live agent status:
+   * turn events cover sessions already running when the plugin activated.
    */
   const turnRunning = new Map();
   /**
@@ -114,6 +169,121 @@ export function apply(ctx) {
    * calls, so this covers the blocking legacy schema too.
    */
   const pendingQuestions = new Map();
+  /** sessionId -> { count, detail } for pending approvals / questions (waterfall). */
+  const blocked = new Map();
+  /** sessionId -> { message, at } for the last observed error. */
+  const errors = new Map();
+  /** sessionId -> { kind, text, at } for the newest meaningful event (live preview). */
+  const activity = new Map();
+  /** sessionId -> accumulated reasoning for the current assistant attempt. */
+  const reasoning = new Map();
+  /** sessionId -> latest assistant answer/summary (thinking excluded). */
+  const answers = new Map();
+  /** sessionId -> latest task timing, reset on each human prompt. */
+  const taskTimes = new Map();
+  /** Sessions whose log-tail preview seed has been queued (cleared on new prompts). */
+  const seedQueued = new Set();
+  let seedQueue = Promise.resolve();
+
+  // Observe-only waterfall wrappers: the session is "blocked" while next() is
+  // in flight. These are the canonical blocked signals — they cover approvals
+  // and questions alike, whatever schema the question tool used.
+  const sessionIdOf = (request) => request?.agent?.session?.id ?? request?.agent?.id ?? request?.sessionId;
+  const trackBlocked = (request, detail) => {
+    const sessionId = sessionIdOf(request);
+    if (!sessionId) return () => {};
+    const key = String(sessionId);
+    const entry = blocked.get(key) ?? { count: 0, detail: '' };
+    entry.count += 1;
+    entry.detail = String(detail).slice(0, 120);
+    blocked.set(key, entry);
+    return () => {
+      const e = blocked.get(key);
+      if (!e) return;
+      e.count -= 1;
+      if (e.count <= 0) blocked.delete(key);
+    };
+  };
+
+  ctx.effect(() => ctx.on('approval/request', (request, next) => {
+    const settle = trackBlocked(request, `审批: ${String(request?.toolName ?? 'tool')}`);
+    return Promise.resolve(next()).finally(settle);
+  }), 'desktop-session-panel: approvals');
+
+  ctx.effect(() => ctx.on('user-questions/request', (request, next) => {
+    const q = request?.request?.questions?.[0]?.question ?? request?.questions?.[0]?.question ?? '提问';
+    const settle = trackBlocked(request, `等待回答: ${String(q)}`);
+    return Promise.resolve(next()).finally(settle);
+  }), 'desktop-session-panel: questions');
+
+  ctx.effect(() => ctx.on('agent/error', (payload) => {
+    const id = payload?.agent?.session?.id ?? payload?.agent?.id;
+    if (id) {
+      errors.set(String(id), {
+        message: String(payload?.error?.message ?? payload?.error ?? 'error').slice(0, 160),
+        at: Date.now(),
+      });
+    }
+  }), 'desktop-session-panel: agent errors');
+
+  ctx.effect(() => ctx.on('api-session/error', (sessionId, message) => {
+    if (sessionId) {
+      errors.set(String(sessionId), { message: String(message ?? 'error').slice(0, 160), at: Date.now() });
+    }
+  }), 'desktop-session-panel: session errors');
+
+  // Live activity: the newest meaningful event per session, so the panel can
+  // preview what a running task is doing without reading its log.
+  function activityOf(event) {
+    if (event?.type === 'assistant/message') {
+      const text = blocksText(event.data?.message?.content);
+      return text ? { kind: 'assistant', text } : null;
+    }
+    if (event?.type === 'user/message') {
+      const text = blocksText(event.data?.content);
+      return text ? { kind: 'user', text } : null;
+    }
+    if (event?.type === 'tool/call') {
+      const args = typeof event.data?.arguments === 'string'
+        ? event.data.arguments
+        : safe(() => JSON.stringify(event.data?.arguments ?? ''), '');
+      return { kind: 'tool', text: `${String(event.data?.name ?? 'tool')} ${args}` };
+    }
+    if (event?.type === 'tool/result') {
+      const msg = event.data?.message;
+      const text = blocksText(msg?.content);
+      return { kind: 'tool', text: `${msg?.isError ? '❌' : '✅'} ${text || '工具完成'}` };
+    }
+    return null;
+  }
+
+  function noteEvent(sessionId, event) {
+    const id = String(sessionId);
+    if (event?.type === 'user/message' || event?.type === 'llm/retry') {
+      reasoning.delete(id);
+      answers.delete(id);
+      seedQueued.delete(id);
+    }
+    if (event?.type === 'assistant/message') {
+      const answer = answerText(event.data?.message?.content);
+      if (answer) answers.set(id, { key: '', text: answer, at: Date.now() });
+    }
+    if (event?.type === 'user/message' && event.data?.source?.kind !== 'runtime-context') {
+      // Runtime-context injections are appended as user/message at the start of
+      // every turn attempt — they are not new human prompts and must not reset
+      // the task timer.
+      taskTimes.set(id, { startedAt: Date.now(), endedAt: null, ran: false });
+    }
+    const entry = activityOf(event);
+    if (entry) {
+      activity.set(id, {
+        kind: entry.kind,
+        text: entry.text.replace(/\s+/g, ' ').trim().slice(0, 140),
+        at: Date.now(),
+      });
+    }
+  }
+
   ctx.on('session/event', (session, event) => {
     const time = typeof event?.time === 'number' ? event.time : Date.now();
     lastEventTime.set(session.id, time);
@@ -149,7 +319,79 @@ export function apply(ctx) {
         else pendingQuestions.delete(session.id);
       }
     }
+    try {
+      noteEvent(session.id, event);
+    } catch {
+      // observation only; never disturb the session append path
+    }
   });
+
+  // Streaming frames (process-local, not durable): accumulate the reasoning and
+  // the answer text of the current assistant attempt for the live preview.
+  function noteAssistantStream(payload) {
+    const id = payload?.agent?.session?.id ?? payload?.agent?.id;
+    const frame = payload?.frame;
+    if (!id) return;
+    if (frame?.type === 'start') {
+      reasoning.delete(String(id));
+      answers.delete(String(id));
+      return;
+    }
+    const chunk = frame?.type === 'chunk' ? frame.chunk : null;
+    if (!chunk?.text) return;
+    const store = chunk.type === 'reasoning-delta' ? reasoning
+      : chunk.type === 'text-delta' ? answers : null;
+    if (!store) return;
+    const key = String(frame.attemptId ?? '');
+    const previous = store.get(String(id));
+    const text = (previous?.key === key ? previous.text : '') + String(chunk.text);
+    store.set(String(id), { key, text, at: Date.now() });
+  }
+
+  ctx.effect(() => ctx.on('agent/assistant-stream', (payload) => {
+    try {
+      noteAssistantStream(payload);
+    } catch {
+      /* preview is best-effort */
+    }
+  }, { global: true }), 'desktop-session-panel: live stream');
+
+  // Safety net: a session already running before this plugin loaded has no
+  // cached preview, so seed it from the tail of its own log once.
+  function queueSeedActivity(sessionId) {
+    const key = String(sessionId);
+    seedQueued.add(key);
+    seedQueue = seedQueue
+      .then(async () => {
+        try {
+          const records = await ctx.sessionQuery.listEvents(key);
+          const lastSeq = records?.at?.(-1)?.seq;
+          if (lastSeq == null) return;
+          const { events } = await ctx.sessionQuery.readEvent({ sessionId: key, seq: lastSeq, before: 20, after: 0 });
+          for (let i = events.length - 1; i >= 0; i--) {
+            if (activityOf(events[i])) {
+              noteEvent(key, events[i]);
+              return;
+            }
+          }
+        } catch {
+          /* a session without readable history simply shows no preview */
+        }
+      })
+      .catch(() => {});
+  }
+
+  // Newest stream wins; tool/user activity shows only while it is the latest progress.
+  function previewParts(id) {
+    const think = reasoning.get(id);
+    const answer = answers.get(id);
+    const act = activity.get(id);
+    const stream = (think?.at ?? 0) >= (answer?.at ?? 0) ? think : answer;
+    const parts = [];
+    if (stream?.text) parts.push(tailText(stream.text, PREVIEW_CAP));
+    if (act && act.kind !== 'assistant' && act.at > (stream?.at ?? 0)) parts.push(act.text);
+    return parts.filter(Boolean);
+  }
 
   const readTitle = (session) => {
     try {
@@ -175,20 +417,103 @@ export function apply(ctx) {
     }
   };
 
+  /** Running background jobs per owning session (optional jobs service). */
+  function jobsByOwner() {
+    const map = new Map();
+    safe(() => {
+      for (const job of ctx.get('jobs')?.list?.() ?? []) {
+        if (job?.status !== 'running' && job?.status !== 'stopping') continue;
+        const owner = String(job.owner ?? '');
+        if (!owner) continue;
+        if (!map.has(owner)) map.set(owner, []);
+        map.get(owner).push(String(job.label ?? job.kind ?? job.id).slice(0, 80));
+      }
+      return true;
+    }, false);
+    return map;
+  }
+
+  /** Live agent running state, pulled fresh every tick. */
+  function liveAgents() {
+    const live = new Map();
+    const agents = safe(() => ctx.agents.list(), []) ?? [];
+    for (const a of agents) {
+      const id = a?.id ?? a?.session?.id;
+      if (id) live.set(String(id), a?.status === 'running');
+    }
+    return live;
+  }
+
+  let lastNonIdleCount = 0;
+
   const buildSnapshotJson = () => {
+    const now = Date.now();
+    const live = liveAgents();
+    const jobs = jobsByOwner();
     const sessions = [];
     for (const session of ctx.sessions.list()) {
+      const id = String(session.id);
       const cwd = readCwd(session);
       let title = readTitle(session);
       if (!title) {
         // Fallback: last path segment of the working directory, else a short id.
-        title = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd : String(session.id).slice(0, 8);
+        title = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd : id.slice(0, 8);
       }
-      const running = turnRunning.get(session.id) === true;
-      const questions = (pendingQuestions.get(session.id) ?? []).map((q) => ({
+      const agentLive = live.get(id);
+      const running = agentLive === true || turnRunning.get(id) === true;
+      // Main vs subagent: the session header carries the delegation depth
+      // (0 = top-level session, >0 = spawned by an agent tool). `ctx.agents.roots()`
+      // is not available on this host, and the depth is the durable signal.
+      const depth = typeof session.header?.delegationDepth === 'number' ? session.header.delegationDepth : 0;
+      const kind = depth > 0 ? 'sub' : 'main';
+      const questions = (pendingQuestions.get(id) ?? []).map((q) => ({
         header: q.header,
         question: q.question.length > 160 ? q.question.slice(0, 160) + '…' : q.question,
       }));
+      if (running && !activity.has(id) && !seedQueued.has(id)) queueSeedActivity(id);
+
+      // Status (board's precedence): blocked > running > failed > working > idle.
+      const blockedEntry = blocked.get(id);
+      const bgJobs = jobs.get(id) ?? [];
+      let status = 'idle';
+      if (blockedEntry && blockedEntry.count > 0) status = 'blocked';
+      else if (running) status = 'running';
+      else if (errors.has(id)) status = 'failed';
+      else if (bgJobs.length > 0) status = 'working';
+      if (status === 'running' || status === 'blocked') errors.delete(id); // it recovered
+
+      // Task timing: reset on human prompts; keep counting through pauses;
+      // freeze once the task settles.
+      let timing = taskTimes.get(id);
+      if (!timing && running) {
+        timing = { startedAt: now, endedAt: null, ran: true };
+        taskTimes.set(id, timing);
+      }
+      if (timing) {
+        if (running) {
+          timing.ran = true;
+          timing.endedAt = null; // resumed after a pause (e.g. sub-agent wait) — keep counting
+        } else if (timing.ran && timing.endedAt == null) {
+          timing.endedAt = now;
+        }
+      }
+
+      const act = activity.get(id);
+      const updatedAt = latestTime(
+        lastEventTime.get(id),
+        act?.at,
+        timing?.startedAt,
+        timing?.endedAt,
+        reasoning.get(id)?.at,
+        answers.get(id)?.at,
+      );
+      const parts = (status === 'running' || status === 'blocked') ? previewParts(id) : [];
+      const preview = (status === 'running' || status === 'blocked')
+        ? (parts.join('\n') || act?.text || '')
+        : status === 'working'
+          ? `后台任务: ${bgJobs.join('、')}`
+          : '';
+
       // Curated per-session details from the projection registry (one read per
       // session per tick; keys we render, not the whole fold).
       let pv = {};
@@ -228,12 +553,22 @@ export function apply(ctx) {
         goal = typeof pv.goal.title === 'string' ? pv.goal.title : typeof pv.goal.text === 'string' ? pv.goal.text : null;
       }
       sessions.push({
-        id: String(session.id),
+        id,
         title,
         cwd,
-        running,
+        kind,
+        status,
+        running: status === 'running',
+        detail: status === 'blocked' ? (blockedEntry?.detail ?? '')
+          : status === 'failed' ? (errors.get(id)?.message ?? '')
+          : '',
+        preview,
+        previewKind: act?.kind ?? '',
         pendingQuestions: questions,
-        updatedAt: lastEventTime.get(session.id) ?? null,
+        updatedAt,
+        sortAt: updatedAt ?? (status !== 'idle' ? now : null),
+        taskStartedAt: timing?.startedAt ?? null,
+        taskEndedAt: timing?.endedAt ?? null,
         model: pv.modelSelection?.lastUsed?.model ?? null,
         contextPercent,
         turns: typeof pv.sessionStats?.turns === 'number' ? pv.sessionStats.turns : null,
@@ -253,8 +588,27 @@ export function apply(ctx) {
         planActive: Boolean(pv.plan?.active),
       });
     }
-    sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+
+    // Live sessions (running / blocked) stay pinned on top; the live tier orders
+    // by task start time so parallel tasks keep their positions instead of
+    // reshuffling on every progress tick; everything else by last activity.
+    const liveFirst = (r) => (r.status === 'running' || r.status === 'blocked' ? 0 : 1);
+    sessions.sort((a, b) =>
+      liveFirst(a) - liveFirst(b)
+      || (b.taskStartedAt ?? b.sortAt ?? 0) - (a.taskStartedAt ?? a.sortAt ?? 0)
+      || (b.sortAt ?? 0) - (a.sortAt ?? 0),
+    );
+
+    // Drop cached state of sessions that are no longer tracked.
+    const liveIds = new Set(sessions.map((s) => s.id));
+    for (const map of [activity, reasoning, answers, taskTimes, turnRunning, pendingQuestions, errors]) {
+      for (const id of map.keys()) if (!liveIds.has(id)) map.delete(id);
+    }
+    for (const id of seedQueued) if (!liveIds.has(id)) seedQueued.delete(id);
+
+    lastNonIdleCount = sessions.filter((s) => s.status !== 'idle').length;
     const snapshot = {
+      v: 2,
       updatedAt: Date.now(),
       staleAfterMs: STALE_AFTER_MS,
       host: { pid: process.pid, desktop: isDesktopHost },
@@ -430,7 +784,11 @@ export function apply(ctx) {
     } catch (e) {
       warn(`tick failed: ${e instanceof Error ? e.message : String(e)}`);
     }
-    tickTimer = setTimeout(tick, readConfig().refreshMs);
+    // Adaptive cadence: stream previews deserve a faster tick while anything
+    // is active; idle sessions wait the full refresh interval.
+    const cfg = readConfig();
+    const delay = lastNonIdleCount > 0 ? Math.min(cfg.refreshMs, ACTIVE_TICK_MS) : cfg.refreshMs;
+    tickTimer = setTimeout(tick, delay);
     tickTimer.unref?.();
   };
 

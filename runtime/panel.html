@@ -22,6 +22,8 @@
     #panel { background: rgba(250, 250, 252, 0.94); color: #1f232a; border: 1px solid rgba(0, 0, 0, 0.12); }
     .row:hover { background: rgba(0, 0, 0, 0.06); }
     #count { background: rgba(0, 0, 0, 0.07); }
+    .preview { color: rgba(0, 0, 0, 0.62); }
+    .preview.live { color: #0550ae; }
   }
 
   /* --- header ---------------------------------------------------------- */
@@ -46,13 +48,17 @@
   #light:hover { transform: scale(1.18); }
   #light:active { transform: scale(0.95); }
   #light.idle    { background: #3fb950; box-shadow: 0 0 7px rgba(63, 185, 80, 0.55); }
+  #light.working { background: #a371f7; box-shadow: 0 0 8px rgba(163, 113, 247, 0.6); animation: pulse 2.4s ease-in-out infinite; }
   #light.running { background: #2f81f7; box-shadow: 0 0 8px rgba(47, 129, 247, 0.65); animation: pulse 1.6s ease-in-out infinite; }
   #light.asking  { background: #d29922; box-shadow: 0 0 8px rgba(210, 153, 34, 0.65); animation: pulse 1.2s ease-in-out infinite; }
-  #light.stale   { background: #f85149; box-shadow: 0 0 8px rgba(248, 81, 73, 0.65); animation: pulse 1s ease-in-out infinite; }
+  #light.failed  { background: #f85149; box-shadow: 0 0 8px rgba(248, 81, 73, 0.65); animation: pulse 1.1s ease-in-out infinite; }
+  #light.stale   { background: #f85149; box-shadow: 0 0 8px rgba(248, 81, 73, 0.65); animation: pulse 0.9s ease-in-out infinite; }
   @media (prefers-color-scheme: light) {
     #light.idle    { background: #1a7f37; box-shadow: 0 0 6px rgba(26, 127, 55, 0.45); }
+    #light.working { background: #8250df; box-shadow: 0 0 7px rgba(130, 80, 223, 0.5); }
     #light.running { background: #0969da; box-shadow: 0 0 7px rgba(9, 105, 218, 0.5); }
     #light.asking  { background: #9a6700; box-shadow: 0 0 7px rgba(154, 103, 0, 0.5); }
+    #light.failed  { background: #cf222e; box-shadow: 0 0 7px rgba(207, 34, 46, 0.5); }
     #light.stale   { background: #cf222e; box-shadow: 0 0 7px rgba(207, 34, 46, 0.5); }
   }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
@@ -62,31 +68,55 @@
   #list::-webkit-scrollbar { width: 6px; }
   #list::-webkit-scrollbar-thumb { background: rgba(127, 127, 127, 0.35); border-radius: 3px; }
   .row {
-    display: flex; align-items: center; gap: 8px;
     padding: 6px; border-radius: 9px;
     transition: background 0.15s ease;
   }
   .row:hover { background: rgba(127, 127, 127, 0.14); }
+  .line1 { display: flex; align-items: center; gap: 8px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(127, 127, 127, 0.55); flex: none; }
+  .row.blocked .dot { background: #d29922; animation: pulse 1.2s ease-in-out infinite; }
   .row.running .dot { background: #2f81f7; animation: pulse 1.6s ease-in-out infinite; }
-  .row.asking .dot { background: #d29922; animation: pulse 1.2s ease-in-out infinite; }
+  .row.failed .dot { background: #f85149; }
+  .row.working .dot { background: #a371f7; animation: pulse 2.4s ease-in-out infinite; }
   .main { flex: 1; min-width: 0; }
-  .name { font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .name { font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 5px; }
+  .name .text { overflow: hidden; text-overflow: ellipsis; }
+  .tag {
+    font-size: 9px; flex: none; padding: 0 4px; border-radius: 4px;
+    border: 1px solid rgba(127, 127, 127, 0.4); opacity: 0.7; line-height: 1.5;
+  }
   .sub { font-size: 10px; opacity: 0.55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sub.asking { opacity: 0.9; color: #d29922; }
+  .sub.detail { opacity: 0.9; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .sub.asking { color: #d29922; }
+  .sub.failed { color: #f85149; }
   .meta {
     font-size: 10px; opacity: 0.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     display: flex; gap: 4px; align-items: center;
   }
   .meta .warn { color: #d29922; opacity: 1; font-weight: 600; }
+  .meta .ring { width: 11px; height: 11px; flex: none; transform: rotate(-90deg); }
+  .meta .ring .bg { stroke: rgba(127, 127, 127, 0.3); }
+  .meta .ring .fg { stroke: rgba(160, 160, 160, 0.9); }
+  .meta .ring.warn .fg { stroke: #d29922; }
+  .preview {
+    margin: 3px 0 1px 16px; font-size: 10.5px; line-height: 1.45;
+    color: rgba(255, 255, 255, 0.62);
+    white-space: pre-line; word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .preview.live { color: #79a8ff; }
   @media (prefers-color-scheme: light) {
     .sub.asking { color: #9a6700; }
+    .sub.failed { color: #cf222e; }
     .meta .warn { color: #9a6700; }
+    .meta .ring.warn .fg { stroke: #9a6700; }
   }
-  .time { font-size: 10px; opacity: 0.5; flex: none; }
-  .time.asking { opacity: 0.95; color: #d29922; font-weight: 600; }
+  .time { font-size: 10px; opacity: 0.5; flex: none; white-space: nowrap; }
+  .time.blocked { opacity: 0.95; color: #d29922; font-weight: 600; }
+  .time.failed { opacity: 0.95; color: #f85149; font-weight: 600; }
   @media (prefers-color-scheme: light) {
-    .time.asking { color: #9a6700; }
+    .time.blocked { color: #9a6700; }
+    .time.failed { color: #cf222e; }
   }
   #empty { padding: 14px 12px; font-size: 12px; opacity: 0.5; }
   #stale-hint { padding: 4px 12px 8px; font-size: 10px; color: #d29922; display: none; }
@@ -168,17 +198,38 @@ function relativeTime(ts) {
   return Math.floor(h / 24) + ' 天前';
 }
 
-let lastOverall = null;
-let lastCounts = { asking: 0, running: 0 };
+function durationText(start, end) {
+  if (!start) return '';
+  const secs = Math.max(0, Math.floor(((end || Date.now()) - start) / 1000));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+}
 
-/** Urgency order: stale host > pending question > running turn > idle. */
+const STATUS_TEXT = {
+  blocked: '等待中',
+  running: '运行中',
+  failed: '失败',
+  working: '后台',
+};
+
+let lastCounts = { blocked: 0, running: 0, failed: 0, working: 0 };
+
+/** Urgency order: stale host > failed > blocked > running > working > idle. */
 function overallState(sessions, stale) {
   if (stale) return 'stale';
-  const asking = sessions.filter((s) => Array.isArray(s.pendingQuestions) && s.pendingQuestions.length).length;
-  const running = sessions.filter((s) => s.running).length;
-  lastCounts = { asking, running };
-  if (asking) return 'asking';
-  if (running) return 'running';
+  const counts = { blocked: 0, running: 0, failed: 0, working: 0 };
+  for (const s of sessions) {
+    if (counts[s.status] !== undefined) counts[s.status]++;
+  }
+  lastCounts = counts;
+  if (counts.failed) return 'failed';
+  if (counts.blocked) return 'asking';
+  if (counts.running) return 'running';
+  if (counts.working) return 'working';
   return 'idle';
 }
 
@@ -188,11 +239,28 @@ function updateLight() {
   const action = isCollapsed ? '展开' : '收起';
   let text;
   if (state === 'stale') text = '宿主未响应 · 点击' + action;
-  else if (state === 'asking') text = lastCounts.asking + ' 个会话等待回答 · 点击' + action;
+  else if (state === 'failed') text = lastCounts.failed + ' 个会话失败 · 点击' + action;
+  else if (state === 'asking') text = lastCounts.blocked + ' 个会话等待回答/审批 · 点击' + action;
   else if (state === 'running') text = lastCounts.running + ' 个会话运行中 · 点击' + action;
+  else if (state === 'working') text = lastCounts.working + ' 个会话有后台任务 · 点击' + action;
   else text = '全部空闲 · 点击' + action;
   lightEl.title = text;
 }
+
+function ringSvg(percent) {
+  const R = 5;
+  const C = 2 * Math.PI * R;
+  const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  const dash = (pct / 100) * C;
+  const warn = pct >= 80 ? ' warn' : '';
+  return '<svg class="ring' + warn + '" viewBox="0 0 14 14">'
+    + '<circle class="bg" cx="7" cy="7" r="' + R + '" fill="none" stroke-width="2.6"/>'
+    + '<circle class="fg" cx="7" cy="7" r="' + R + '" fill="none" stroke-width="2.6" '
+    + 'stroke-dasharray="' + dash.toFixed(1) + ' ' + C.toFixed(1) + '" stroke-linecap="round"/>'
+    + '</svg>';
+}
+
+let lastOverall = null;
 
 function render(snapshot) {
   const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
@@ -214,13 +282,12 @@ function render(snapshot) {
     return;
   }
   for (const s of sessions) {
-    const questions = Array.isArray(s.pendingQuestions) ? s.pendingQuestions : [];
-    const asking = questions.length > 0;
+    const status = STATUS_TEXT[s.status] ? s.status : 'idle';
     const row = document.createElement('div');
-    row.className = 'row' + (asking ? ' asking' : s.running ? ' running' : '');
+    row.className = 'row ' + status;
 
     // Rich tooltip: everything about this session in one hover.
-    const tip = [s.title];
+    const tip = [s.title + (s.kind === 'sub' ? '（子代理）' : '')];
     if (s.cwd) tip.push('目录: ' + s.cwd);
     if (s.permissions) tip.push('权限: ' + s.permissions);
     if (s.model) tip.push('模型: ' + s.model);
@@ -230,26 +297,45 @@ function render(snapshot) {
       tip.push('Tokens 入/出/缓存读: ' + s.tokenUsage.input + ' / ' + s.tokenUsage.output + ' / ' + s.tokenUsage.cacheRead);
     }
     if (s.lastPromptAt) tip.push('上次提问: ' + relativeTime(s.lastPromptAt));
+    const dur = durationText(s.taskStartedAt, s.taskEndedAt);
+    if (dur) tip.push('最近任务耗时: ' + dur);
     if (s.goal) tip.push('目标: ' + s.goal);
     if (s.planActive) tip.push('计划执行中');
     if (s.todos) tip.push('待办: ' + s.todos.done + '/' + s.todos.total);
-    if (asking) tip.push('等待回答:\n' + questions.map((q) => q.question).join('\n'));
+    if (s.detail) tip.push(s.detail);
+    if (s.preview) tip.push('进展:\n' + s.preview);
     row.title = tip.join('\n');
 
+    const line1 = document.createElement('div');
+    line1.className = 'line1';
     const dot = document.createElement('span');
     dot.className = 'dot';
-
     const main = document.createElement('div');
     main.className = 'main';
     const name = document.createElement('div');
     name.className = 'name';
-    name.textContent = s.title || s.id;
+    const nameText = document.createElement('span');
+    nameText.className = 'text';
+    nameText.textContent = s.title || s.id;
+    name.appendChild(nameText);
+    if (s.kind === 'sub') {
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = '子';
+      name.appendChild(tag);
+    }
     main.appendChild(name);
-    if (asking) {
+
+    // Second line: pending question / error / working directory.
+    if (status === 'blocked' && s.detail) {
       const sub = document.createElement('div');
-      sub.className = 'sub asking';
-      const first = questions[0];
-      sub.textContent = (first.header ? first.header + '：' : '') + first.question;
+      sub.className = 'sub detail asking';
+      sub.textContent = s.detail;
+      main.appendChild(sub);
+    } else if (status === 'failed' && s.detail) {
+      const sub = document.createElement('div');
+      sub.className = 'sub detail failed';
+      sub.textContent = s.detail;
       main.appendChild(sub);
     } else if (s.cwd) {
       const sub = document.createElement('div');
@@ -257,19 +343,27 @@ function render(snapshot) {
       sub.textContent = s.cwd;
       main.appendChild(sub);
     }
-    // Meta line: model · context% · turns · todos.
+
+    // Meta line: model · context ring% · turns · duration · todos.
     const metaParts = [];
     if (s.model) metaParts.push({ text: s.model });
     if (typeof s.contextPercent === 'number') {
-      metaParts.push({ text: '上下文 ' + s.contextPercent + '%', warn: s.contextPercent >= 80 });
+      metaParts.push({ ring: s.contextPercent, text: '上下文 ' + s.contextPercent + '%', warn: s.contextPercent >= 80 });
     }
     if (typeof s.turns === 'number') metaParts.push({ text: s.turns + ' 回合' });
+    if (dur) metaParts.push({ text: '⏱️ ' + dur });
     if (s.todos) metaParts.push({ text: '待办 ' + s.todos.done + '/' + s.todos.total });
     if (metaParts.length) {
       const meta = document.createElement('div');
       meta.className = 'meta';
       metaParts.forEach((part, index) => {
         if (index > 0) meta.appendChild(document.createTextNode('·'));
+        if (part.ring !== undefined) {
+          const holder = document.createElement('span');
+          holder.style.display = 'inline-flex';
+          holder.innerHTML = ringSvg(part.ring);
+          meta.appendChild(holder.firstChild);
+        }
         const span = document.createElement('span');
         span.textContent = part.text;
         if (part.warn) span.className = 'warn';
@@ -278,14 +372,26 @@ function render(snapshot) {
       main.appendChild(meta);
     }
 
+    line1.appendChild(dot);
+    line1.appendChild(main);
     const time = document.createElement('span');
-    time.className = 'time' + (asking ? ' asking' : '');
-    if (asking) time.textContent = questions.length > 1 ? '等待回答 ×' + questions.length : '等待回答';
-    else time.textContent = s.running ? '运行中' : relativeTime(s.updatedAt);
+    time.className = 'time' + (status === 'blocked' || status === 'failed' ? ' ' + status : '');
+    if (status === 'blocked') {
+      const qs = Array.isArray(s.pendingQuestions) ? s.pendingQuestions : [];
+      time.textContent = qs.length > 1 ? '等待回答 ×' + qs.length : (s.detail.startsWith('审批') ? '待审批' : '等待回答');
+    } else {
+      time.textContent = STATUS_TEXT[status] || relativeTime(s.updatedAt);
+    }
+    line1.appendChild(time);
+    row.appendChild(line1);
 
-    row.appendChild(dot);
-    row.appendChild(main);
-    row.appendChild(time);
+    // Live preview (running / blocked / working): newest progress tail.
+    if (s.preview) {
+      const preview = document.createElement('div');
+      preview.className = 'preview' + (status === 'running' ? ' live' : '');
+      preview.textContent = s.preview;
+      row.appendChild(preview);
+    }
     listEl.appendChild(row);
   }
 }
@@ -295,12 +401,8 @@ function loadSnapshot() {
   let snapshot = null;
   try {
     const text = fs.readFileSync(SNAPSHOT_PATH, 'utf8');
-    if (text !== lastRenderedJson) {
-      lastRenderedJson = text;
-      snapshot = JSON.parse(text);
-    } else {
-      snapshot = JSON.parse(text);
-    }
+    lastRenderedJson = text;
+    snapshot = JSON.parse(text);
   } catch {
     lastRenderedJson = '';
     render(null);
@@ -316,8 +418,8 @@ if (!SNAPSHOT_PATH) {
   loadSnapshot();
   // fs.watchFile polling keeps this independent of networked filesystems.
   fs.watchFile(SNAPSHOT_PATH, { interval: 1000 }, () => loadSnapshot());
-  // Relative times, the stale indicator, and the light need a repaint even
-  // without snapshot changes.
+  // Relative times, the stale indicator, durations, and the light need a
+  // repaint even without snapshot changes.
   setInterval(loadSnapshot, 5000);
 }
 </script>
