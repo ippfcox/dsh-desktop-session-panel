@@ -165,7 +165,7 @@ while ($true) {
     } elseif ($mode -eq 'toggle') {
       if ([DshWin]::IsIconic($hwnd)) {
         [DshWin]::ShowWindow($hwnd, 9) | Out-Null
-        [DshWin]::ForceForeground($hwnd)
+        [DshWin]::ForceForeground($hwnd) | Out-Null
         $out.WriteLine('{"ok":true,"action":"restored"}')
       } else {
         # Three-state toggle: minimized -> restore; visible but covered (not
@@ -175,10 +175,23 @@ while ($true) {
           [DshWin]::ShowWindow($hwnd, 6) | Out-Null
           $out.WriteLine('{"ok":true,"action":"minimized"}')
         } else {
-          [DshWin]::ForceForeground($hwnd)
+          [DshWin]::ForceForeground($hwnd) | Out-Null
           $out.WriteLine('{"ok":true,"action":"activated"}')
         }
       }
+    } elseif ($mode -eq 'restore') {
+      # Explicit commands from the renderer (decided from the last poll, i.e.
+      # the pre-click truth); SW_RESTORE/SW_MINIMIZE on a wrong-state window
+      # are harmless no-ops.
+      [DshWin]::ShowWindow($hwnd, 9) | Out-Null
+      [DshWin]::ForceForeground($hwnd) | Out-Null
+      $out.WriteLine('{"ok":true,"action":"restored"}')
+    } elseif ($mode -eq 'minimize') {
+      [DshWin]::ShowWindow($hwnd, 6) | Out-Null
+      $out.WriteLine('{"ok":true,"action":"minimized"}')
+    } elseif ($mode -eq 'activate') {
+      [DshWin]::ForceForeground($hwnd) | Out-Null
+      $out.WriteLine('{"ok":true,"action":"activated"}')
     } else {
       $out.WriteLine('{"ok":false,"error":"bad mode"}')
     }
@@ -425,6 +438,12 @@ app.whenReady().then(() => {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
+    // An always-on-top widget must never steal activation: if clicking the
+    // panel made it the foreground window, the main-window toggle's live
+    // GetForegroundWindow() check (and the 2s poll icon) would see the panel
+    // instead of what the user is actually working in. Mouse input works on
+    // non-focusable windows.
+    focusable: false,
     webPreferences: {
       // Local, trusted content only (our own panel.html, no remote URLs);
       // nodeIntegration lets the renderer read the snapshot file directly.
@@ -470,7 +489,12 @@ app.whenReady().then(() => {
   ipcMain.on('panel:quit', () => app.quit());
   // Main-window minimize/restore toggle (Win32 via PowerShell, see WIN32_PS).
   ipcMain.handle('mainwin:state', async () => win32('state'));
-  ipcMain.handle('mainwin:toggle', async () => win32('toggle'));
+  // The renderer sends an explicit command derived from the last polled state
+  // ('restore' | 'minimize' | 'activate'); 'toggle' (live inference) is only
+  // the fallback. Live foreground at click time lies: the click can steal
+  // activation and transient windows (IME candidates) hold it briefly.
+  const MAINWIN_MODES = new Set(['toggle', 'restore', 'minimize', 'activate']);
+  ipcMain.handle('mainwin:toggle', async (_event, mode) => win32(MAINWIN_MODES.has(mode) ? mode : 'toggle'));
   ipcMain.on('panel:set-collapsed', (_event, want) => {
     if (!win || win.isDestroyed()) return;
     const next = Boolean(want);

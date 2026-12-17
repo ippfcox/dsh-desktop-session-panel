@@ -245,7 +245,8 @@ async function refreshMainwinState() {
     const st = await ipcRenderer.invoke('mainwin:state');
     if (st && st.found) {
       mainwinBtn.style.display = 'inline-flex';
-      applyMainwinState(st.iconic === true, st.foreground === true);
+      mainwinKnown = { iconic: st.iconic === true, foreground: st.foreground === true };
+      applyMainwinState(mainwinKnown.iconic, mainwinKnown.foreground);
     } else {
       mainwinBtn.style.display = 'none';
     }
@@ -253,12 +254,26 @@ async function refreshMainwinState() {
     mainwinBtn.style.display = 'none';
   }
 }
+// Last polled state, used to decide the click command (see below).
+let mainwinKnown = null;
 mainwinBtn.addEventListener('click', async () => {
+  // Decide from the last poll (the pre-click truth), NOT from live foreground:
+  // the click itself can steal activation, and transient windows (IME
+  // candidates) hold the foreground briefly — either makes a live check lie
+  // and would send the wrong command (e.g. "bring to front" instead of
+  // "minimize" while the user is typing in the main window).
+  let cmd = 'toggle'; // no poll data yet: let the worker infer
+  if (mainwinKnown) {
+    if (mainwinKnown.iconic) cmd = 'restore';
+    else if (mainwinKnown.foreground) cmd = 'minimize';
+    else cmd = 'activate';
+  }
   try {
-    const r = await ipcRenderer.invoke('mainwin:toggle');
+    const r = await ipcRenderer.invoke('mainwin:toggle', cmd);
     if (r && r.ok) {
-      // restored/activated leave the window in front; minimized leaves it iconic.
-      applyMainwinState(r.action === 'minimized', r.action !== 'minimized');
+      const minimized = r.action === 'minimized';
+      applyMainwinState(minimized, !minimized);
+      mainwinKnown = { iconic: minimized, foreground: !minimized };
     }
   } catch {
     /* helper busy; the next click retries */
