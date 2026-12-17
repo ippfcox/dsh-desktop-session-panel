@@ -81,20 +81,39 @@ public class DshWin {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int X, int Y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(int uiAction, int uiParam, ref int pvParam, int fWinIni);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
   static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
   const uint SWP_NOSIZE = 0x0001;
   const uint SWP_NOMOVE = 0x0002;
-  // Bring-to-front activation: plain SetForegroundWindow is usually refused by
-  // the Windows foreground lock when called from a background process. The
-  // AttachThreadInput trick shares the input queue with whatever thread owns
-  // the foreground, which makes the activation go through. If activation is
-  // still refused (e.g. a secure desktop like the lock screen), fall back to
-  // bouncing the window through the topmost band so it at least ends up on
-  // top of the normal z-order. (C# 5 syntax only — Add-Type compiles with the
-  // legacy CodeDom provider.)
-  public static bool ForceForeground(IntPtr hwnd) {
+  const int SPI_GETFOREGROUNDLOCKTIMEOUT = 0x2000;
+  const int SPI_SETFOREGROUNDLOCKTIMEOUT = 0x2001;
+  // Bring-to-front activation with verification and escalating techniques.
+  // Plain SetForegroundWindow is usually refused by the Windows foreground
+  // lock; the AttachThreadInput trick shares the input queue with whatever
+  // thread owns the foreground, which usually makes activation go through.
+  // Some foreground owners (elevated processes, UWP shells, ...) still refuse,
+  // so: (1) attach trick, (2) ALT-tap then attach trick (the lock releases on
+  // key input), (3) temporarily zero the system foreground-lock timeout, then
+  // SetForegroundWindow, restoring the timeout right after. Every technique
+  // is followed by a short wait that VERIFIES the foreground actually became
+  // our window — SetForegroundWindow returning true proves nothing (it can be
+  // accepted while activation is silently refused), which once made the panel
+  // icon flip optimistically and snap back on the next poll.
+  // (C# 5 syntax only — Add-Type compiles with the legacy CodeDom provider.)
+  public static bool IsForeground(IntPtr hwnd) {
+    return GetForegroundWindow() == hwnd;
+  }
+  static bool WaitForeground(IntPtr hwnd, int ms) {
+    for (int waited = 0; waited < ms; waited += 50) {
+      if (IsForeground(hwnd)) return true;
+      System.Threading.Thread.Sleep(50);
+    }
+    return IsForeground(hwnd);
+  }
+  static bool TryAttachSetForeground(IntPtr hwnd) {
     IntPtr fg = GetForegroundWindow();
     uint dummy;
     uint fgThread = GetWindowThreadProcessId(fg, out dummy);
@@ -109,12 +128,25 @@ public class DshWin {
     } finally {
       if (attached) AttachThreadInput(myThread, fgThread, false);
     }
-    if (!ok) {
-      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-      SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-      ok = SetForegroundWindow(hwnd);
-    }
     return ok;
+  }
+  public static bool ForceForeground(IntPtr hwnd) {
+    if (TryAttachSetForeground(hwnd) && WaitForeground(hwnd, 300)) return true;
+    keybd_event(0xA4, 0, 0, UIntPtr.Zero);
+    keybd_event(0xA4, 0, 2, UIntPtr.Zero);
+    if (TryAttachSetForeground(hwnd) && WaitForeground(hwnd, 300)) return true;
+    int oldTimeout = 0;
+    SystemParametersInfo(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, ref oldTimeout, 0);
+    int zero = 0;
+    SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, ref zero, 0);
+    bool ok = SetForegroundWindow(hwnd);
+    SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, ref oldTimeout, 0);
+    if (ok && WaitForeground(hwnd, 300)) return true;
+    // Last resort: bounce through the topmost band so the window at least
+    // ends up above the normal z-order even if activation stays refused.
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    return IsForeground(hwnd);
   }
 }
 "@
@@ -175,8 +207,9 @@ while ($true) {
           [DshWin]::ShowWindow($hwnd, 6) | Out-Null
           $out.WriteLine('{"ok":true,"action":"minimized"}')
         } else {
-          [DshWin]::ForceForeground($hwnd) | Out-Null
-          $out.WriteLine('{"ok":true,"action":"activated"}')
+          $ok = [DshWin]::ForceForeground($hwnd)
+          if ($ok) { $out.WriteLine('{"ok":true,"action":"activated"}') }
+          else { $out.WriteLine('{"ok":false,"action":"activated","error":"foreground denied"}') }
         }
       }
     } elseif ($mode -eq 'restore') {
@@ -190,8 +223,9 @@ while ($true) {
       [DshWin]::ShowWindow($hwnd, 6) | Out-Null
       $out.WriteLine('{"ok":true,"action":"minimized"}')
     } elseif ($mode -eq 'activate') {
-      [DshWin]::ForceForeground($hwnd) | Out-Null
-      $out.WriteLine('{"ok":true,"action":"activated"}')
+      $ok = [DshWin]::ForceForeground($hwnd)
+      if ($ok) { $out.WriteLine('{"ok":true,"action":"activated"}') }
+      else { $out.WriteLine('{"ok":false,"action":"activated","error":"foreground denied"}') }
     } else {
       $out.WriteLine('{"ok":false,"error":"bad mode"}')
     }

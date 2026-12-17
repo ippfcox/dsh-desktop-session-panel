@@ -274,6 +274,11 @@ mainwinBtn.addEventListener('click', async () => {
       const minimized = r.action === 'minimized';
       applyMainwinState(minimized, !minimized);
       mainwinKnown = { iconic: minimized, foreground: !minimized };
+    } else if (r && r.action === 'activated') {
+      // Activation was refused by the foreground lock: keep the icon
+      // truthful and re-poll immediately instead of flipping optimistically
+      // and snapping back on the next poll.
+      refreshMainwinState();
     }
   } catch {
     /* helper busy; the next click retries */
