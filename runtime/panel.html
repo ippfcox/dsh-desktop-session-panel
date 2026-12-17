@@ -151,6 +151,10 @@
      original rounded corners. */
   body.collapsed #header { padding: 0; justify-content: center; align-items: center; height: 100%; gap: 0; }
   body.collapsed #title, body.collapsed #count, body.collapsed #list, body.collapsed #stale-hint { display: none; }
+  /* The mainwin button's visibility is set via an inline style by JS (found /
+     not found); an inline style beats plain CSS rules, so collapsing needs
+     !important to win. Collapsed shows only the light. */
+  body.collapsed #mainwin { display: none !important; }
   body.collapsed #light { width: 16px; height: 16px; }
   body.collapsed #light:hover { transform: scale(1.12); }
 </style>
