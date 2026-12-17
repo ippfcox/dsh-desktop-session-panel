@@ -37,6 +37,19 @@
     background: rgba(127, 127, 127, 0.16); border-radius: 999px; padding: 1.5px 8px;
     -webkit-app-region: no-drag;
   }
+  /* Main-window minimize/restore toggle (Win32 via the helper's main process). */
+  #mainwin {
+    -webkit-app-region: no-drag;
+    flex: none; margin-left: 7px; padding: 2px;
+    background: none; border: none; cursor: pointer; color: inherit;
+    opacity: 0.55; align-items: center;
+    transition: opacity 0.15s ease;
+  }
+  #mainwin:hover { opacity: 1; }
+  #mainwin .ic { width: 14px; height: 14px; }
+  #mainwin .ic-restore { display: none; }
+  #mainwin.minimized .ic-min { display: none; }
+  #mainwin.minimized .ic-restore { display: inline; }
 
   /* --- overall status light (also the collapse toggle) ------------------ */
   #light {
@@ -145,6 +158,18 @@
     <button id="light" class="idle" type="button" aria-label="切换面板展开/收起"></button>
     <span id="title">会话面板</span>
     <span id="count"></span>
+    <button id="mainwin" type="button" aria-label="最小化/显示主窗口" title="最小化主窗口" style="display:none">
+      <svg class="ic ic-min" viewBox="0 0 14 14" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <line x1="1.5" y1="5" x2="12.5" y2="5" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M5 7.6 L7 9.6 L9 7.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <svg class="ic ic-restore" viewBox="0 0 14 14" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <line x1="1.5" y1="5" x2="12.5" y2="5" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M5 8.4 L7 6.4 L9 8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
   </div>
   <div id="list"></div>
   <div id="stale-hint">宿主未响应，数据可能已过期</div>
@@ -185,8 +210,41 @@ function applyCollapsed(value, notifyMain) {
   document.body.classList.toggle('collapsed', value);
   if (notifyMain) ipcRenderer.send('panel:set-collapsed', value);
   updateLight();
+  if (!value) refreshMainwinState(); // fresh icon whenever the header reappears
 }
 lightEl.addEventListener('click', () => applyCollapsed(!isCollapsed, true));
+
+/* --- main-window minimize/restore toggle --------------------------------- */
+
+const mainwinBtn = document.getElementById('mainwin');
+
+function applyMainwinIcon(minimized) {
+  mainwinBtn.classList.toggle('minimized', minimized);
+  mainwinBtn.title = minimized ? '显示主窗口' : '最小化主窗口';
+}
+async function refreshMainwinState() {
+  try {
+    const st = await ipcRenderer.invoke('mainwin:state');
+    if (st && st.found) {
+      mainwinBtn.style.display = 'inline-flex';
+      applyMainwinIcon(st.iconic === true);
+    } else {
+      mainwinBtn.style.display = 'none';
+    }
+  } catch {
+    mainwinBtn.style.display = 'none';
+  }
+}
+mainwinBtn.addEventListener('click', async () => {
+  try {
+    const r = await ipcRenderer.invoke('mainwin:toggle');
+    if (r && r.ok) applyMainwinIcon(r.action === 'minimized');
+  } catch {
+    /* helper busy; the next click retries */
+  }
+});
+refreshMainwinState();
+
 // The main process already sized the window from ui-state.json at startup;
 // just mirror the class here.
 document.body.classList.toggle('collapsed', isCollapsed);

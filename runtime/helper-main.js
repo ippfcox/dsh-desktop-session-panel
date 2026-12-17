@@ -28,10 +28,16 @@
  * Jump bridge: clicking a session row writes `jump-request.json` next to the
  * snapshot file; the host plugin serves it to the in-app bridge component,
  * which navigates the DSH main view to that session.
+ *
+ * Main-window toggle: the DSH main window belongs to a different process, so
+ * it is driven through Win32 (EnumWindows to find the HWND by process name +
+ * title, IsIconic/ShowWindow to minimize/restore) via a persistent PowerShell
+ * worker (compiled once, ~100ms per call afterwards).
  */
 const { app, BrowserWindow, Menu, screen, ipcMain } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const SNAPSHOT_PATH = process.env.DSP_SNAPSHOT || '';
 const STATE_PATH = SNAPSHOT_PATH ? path.join(path.dirname(SNAPSHOT_PATH), 'ui-state.json') : '';
@@ -42,6 +48,226 @@ const HEIGHT = Math.min(900, Math.max(140, Number(process.env.DSP_HEIGHT) || 300
 const HOST_PID = Number(process.env.DSP_HOST_PID) || 0;
 const COLLAPSED_SIZE = 40;
 const SNAP_MARGIN = 36;
+
+// Win32 main-window control, via PowerShell (same user session, no elevation
+// needed). Finds the DSH main window by process name ('DeepSeek Harness') and
+// title (contains 'DeepSeek Harness'; the main view title carries the
+// em-dash suffix "— DeepSeek Harness", which wins over same-app dialogs).
+//
+// A persistent PowerShell worker compiles the Win32 P/Invoke definitions once
+// (~2.5s on first use), then answers each 'state'/'toggle' request in ~100ms.
+// The worker exits when idle (WORKER_IDLE_MS) or when its stdin closes (the
+// helper died); it respawns on demand. Requests are serialized through
+// win32Chain so exactly one is in flight at a time.
+const WIN32_WORKER_PS = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class DshWin {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+}
+"@
+function Find-DshHwnd {
+  $pidSet = @{}
+  Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue | ForEach-Object { $pidSet[[int]$_.Id] = $true }
+  $em = [char]0x2014
+  $script:best = [IntPtr]::Zero
+  $script:bestDash = [IntPtr]::Zero
+  [DshWin]::EnumWindows({
+    param($hWnd, $lParam)
+    if (-not [DshWin]::IsWindowVisible($hWnd)) { return $true }
+    $wpid = [uint32]0
+    [DshWin]::GetWindowThreadProcessId($hWnd, [ref]$wpid) | Out-Null
+    if (-not $pidSet.ContainsKey([int]$wpid)) { return $true }
+    $sb = New-Object System.Text.StringBuilder 512
+    [DshWin]::GetWindowText($hWnd, $sb, 512) | Out-Null
+    $title = $sb.ToString()
+    if ($title.IndexOf('DeepSeek Harness') -lt 0) { return $true }
+    if ($title.IndexOf($em) -ge 0) {
+      if ($script:bestDash -eq [IntPtr]::Zero) { $script:bestDash = $hWnd }
+    } else {
+      if ($script:best -eq [IntPtr]::Zero) { $script:best = $hWnd }
+    }
+    return $true
+  }, [IntPtr]::Zero) | Out-Null
+  if ($script:bestDash -ne [IntPtr]::Zero) { return $script:bestDash }
+  return $script:best
+}
+$out = [Console]::Out
+$out.WriteLine('__DSP_READY__')
+$out.Flush()
+while ($true) {
+  $mode = [Console]::ReadLine()
+  if ($null -eq $mode) { break }
+  $mode = $mode.Trim()
+  if ($mode -eq '__QUIT__') { break }
+  try {
+    $hwnd = Find-DshHwnd
+    if ($hwnd -eq [IntPtr]::Zero) {
+      $out.WriteLine('{"found":false}')
+    } elseif ($mode -eq 'state') {
+      $iconic = $false
+      if ([DshWin]::IsIconic($hwnd)) { $iconic = $true }
+      $out.WriteLine('{"found":true,"iconic":' + $(if ($iconic) { 'true' } else { 'false' }) + '}')
+    } elseif ($mode -eq 'toggle') {
+      if ([DshWin]::IsIconic($hwnd)) {
+        [DshWin]::ShowWindow($hwnd, 9) | Out-Null
+        [DshWin]::SetForegroundWindow($hwnd) | Out-Null
+        $out.WriteLine('{"ok":true,"action":"restored"}')
+      } else {
+        [DshWin]::ShowWindow($hwnd, 6) | Out-Null
+        $out.WriteLine('{"ok":true,"action":"minimized"}')
+      }
+    } else {
+      $out.WriteLine('{"ok":false,"error":"bad mode"}')
+    }
+  } catch {
+    $msg = $_.Exception.Message.Replace('\', '\\').Replace('"', '\"')
+    $msg = $msg.Replace([char]13, ' ').Replace([char]10, ' ')
+    $out.WriteLine('{"ok":false,"error":"' + $msg + '"}')
+  }
+  $out.Flush()
+}
+`;
+
+const WORKER_READY_TIMEOUT = 12_000;
+const WORKER_CALL_TIMEOUT = 6_000;
+const WORKER_IDLE_MS = 10 * 60 * 1000;
+
+let psWorker = null; // { proc, buf, ready, readyWaiters, callResolve, callTimer, idleTimer }
+let win32Chain = Promise.resolve();
+
+function killWorker() {
+  const w = psWorker;
+  psWorker = null;
+  if (!w) return;
+  if (w.idleTimer) clearTimeout(w.idleTimer);
+  if (w.callTimer) clearTimeout(w.callTimer);
+  const callResolve = w.callResolve;
+  w.callResolve = null;
+  if (callResolve) callResolve({ ok: false, error: 'worker killed' });
+  for (const ready of w.readyWaiters.splice(0)) ready(false);
+  try {
+    w.proc.stdin.write('__QUIT__\n');
+  } catch {
+    /* already gone */
+  }
+  try {
+    w.proc.kill();
+  } catch {
+    /* already gone */
+  }
+}
+
+function spawnWorker() {
+  const proc = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WIN32_WORKER_PS],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  const w = { proc, buf: '', ready: false, readyWaiters: [], callResolve: null, callTimer: null, idleTimer: null };
+  psWorker = w;
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    w.buf += chunk;
+    let nl;
+    while ((nl = w.buf.indexOf('\n')) >= 0) {
+      const line = w.buf.slice(0, nl).trim();
+      w.buf = w.buf.slice(nl + 1);
+      if (line === '__DSP_READY__') {
+        w.ready = true;
+        for (const ready of w.readyWaiters.splice(0)) ready(true);
+      } else if (line && w.callResolve) {
+        const resolve = w.callResolve;
+        w.callResolve = null;
+        if (w.callTimer) clearTimeout(w.callTimer);
+        w.callTimer = null;
+        try {
+          resolve(JSON.parse(line));
+        } catch {
+          resolve({ ok: false, error: 'unparsable worker output' });
+        }
+      }
+    }
+  });
+  proc.stderr.resume(); // discard; failures surface through the protocol
+  proc.on('exit', () => {
+    if (psWorker === w) psWorker = null;
+    if (w.idleTimer) clearTimeout(w.idleTimer);
+    if (w.callTimer) clearTimeout(w.callTimer);
+    const callResolve = w.callResolve;
+    w.callResolve = null;
+    if (callResolve) callResolve({ ok: false, error: 'worker exited' });
+    for (const ready of w.readyWaiters.splice(0)) ready(false);
+  });
+  return w;
+}
+
+/** One serialized worker request: 'state' or 'toggle' -> JSON object. */
+function callWorker(mode) {
+  return new Promise((resolve) => {
+    let w;
+    try {
+      w = psWorker && !psWorker.proc.killed ? psWorker : spawnWorker();
+    } catch (e) {
+      resolve({ ok: false, error: String(e.message || e) });
+      return;
+    }
+    const send = (ok) => {
+      if (!ok) {
+        resolve({ ok: false, error: 'worker failed to start' });
+        return;
+      }
+      if (w !== psWorker) {
+        resolve({ ok: false, error: 'worker replaced' }); // died while starting; next call retries
+        return;
+      }
+      w.callResolve = resolve;
+      w.callTimer = setTimeout(() => {
+        if (w.callResolve === resolve) {
+          w.callResolve = null;
+          w.callTimer = null;
+          killWorker(); // hung; the next call respawns
+          resolve({ ok: false, error: 'worker timeout' });
+        }
+      }, WORKER_CALL_TIMEOUT);
+      try {
+        w.proc.stdin.write(mode + '\n');
+      } catch (e) {
+        clearTimeout(w.callTimer);
+        w.callTimer = null;
+        w.callResolve = null;
+        resolve({ ok: false, error: String(e.message || e) });
+        return;
+      }
+      if (w.idleTimer) clearTimeout(w.idleTimer);
+      w.idleTimer = setTimeout(killWorker, WORKER_IDLE_MS);
+    };
+    if (w.ready) send(true);
+    else w.readyWaiters.push(send);
+    setTimeout(() => {
+      if (!w.ready && w.readyWaiters.includes(send)) {
+        w.readyWaiters.splice(w.readyWaiters.indexOf(send), 1);
+        killWorker();
+        resolve({ ok: false, error: 'worker start timeout' });
+      }
+    }, WORKER_READY_TIMEOUT).unref?.();
+  });
+}
+
+function win32(mode) {
+  win32Chain = win32Chain.then(() => callWorker(mode)).catch(() => ({ ok: false, error: 'worker error' }));
+  return win32Chain;
+}
 
 let win = null;
 let topmost = true;
@@ -190,6 +416,9 @@ app.whenReady().then(() => {
 
   ipcMain.on('panel:toggle-topmost', () => toggleTopmost());
   ipcMain.on('panel:quit', () => app.quit());
+  // Main-window minimize/restore toggle (Win32 via PowerShell, see WIN32_PS).
+  ipcMain.handle('mainwin:state', async () => win32('state'));
+  ipcMain.handle('mainwin:toggle', async () => win32('toggle'));
   ipcMain.on('panel:set-collapsed', (_event, want) => {
     if (!win || win.isDestroyed()) return;
     const next = Boolean(want);
@@ -259,3 +488,4 @@ function toggleTopmost() {
 }
 
 app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => killWorker());
