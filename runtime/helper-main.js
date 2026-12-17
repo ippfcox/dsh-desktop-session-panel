@@ -72,8 +72,31 @@ public class DshWin {
   [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  // Restore-side activation: plain SetForegroundWindow is usually refused by
+  // the Windows foreground lock when called from a background process. The
+  // AttachThreadInput trick shares the input queue with whatever thread owns
+  // the foreground, which makes the activation go through. (C# 5 syntax only —
+  // Add-Type compiles with the legacy CodeDom provider.)
+  public static void ForceForeground(IntPtr hwnd) {
+    IntPtr fg = GetForegroundWindow();
+    uint dummy;
+    uint fgThread = GetWindowThreadProcessId(fg, out dummy);
+    uint myThread = GetCurrentThreadId();
+    bool attached = false;
+    if (fgThread != 0 && fgThread != myThread) {
+      attached = AttachThreadInput(myThread, fgThread, true);
+    }
+    try {
+      SetForegroundWindow(hwnd);
+    } finally {
+      if (attached) AttachThreadInput(myThread, fgThread, false);
+    }
+  }
 }
 "@
 function Find-DshHwnd {
@@ -121,7 +144,7 @@ while ($true) {
     } elseif ($mode -eq 'toggle') {
       if ([DshWin]::IsIconic($hwnd)) {
         [DshWin]::ShowWindow($hwnd, 9) | Out-Null
-        [DshWin]::SetForegroundWindow($hwnd) | Out-Null
+        [DshWin]::ForceForeground($hwnd)
         $out.WriteLine('{"ok":true,"action":"restored"}')
       } else {
         [DshWin]::ShowWindow($hwnd, 6) | Out-Null

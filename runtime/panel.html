@@ -210,7 +210,8 @@ function applyCollapsed(value, notifyMain) {
   document.body.classList.toggle('collapsed', value);
   if (notifyMain) ipcRenderer.send('panel:set-collapsed', value);
   updateLight();
-  if (!value) refreshMainwinState(); // fresh icon whenever the header reappears
+  if (!value) startMainwinPoll(); // keep the icon honest while expanded
+  else stopMainwinPoll();
 }
 lightEl.addEventListener('click', () => applyCollapsed(!isCollapsed, true));
 
@@ -243,7 +244,24 @@ mainwinBtn.addEventListener('click', async () => {
     /* helper busy; the next click retries */
   }
 });
-refreshMainwinState();
+
+// Poll the live main-window state while expanded: the window can be
+// minimized/restored by other means (taskbar, Win+D, …) and the icon must
+// not lie. A poll is a ~30ms worker round-trip; it stops while collapsed.
+const MAINWIN_POLL_MS = 2000;
+let mainwinPollTimer = null;
+function startMainwinPoll() {
+  if (mainwinPollTimer) return;
+  refreshMainwinState();
+  mainwinPollTimer = setInterval(refreshMainwinState, MAINWIN_POLL_MS);
+}
+function stopMainwinPoll() {
+  if (mainwinPollTimer) {
+    clearInterval(mainwinPollTimer);
+    mainwinPollTimer = null;
+  }
+}
+if (!isCollapsed) startMainwinPoll();
 
 // The main process already sized the window from ui-state.json at startup;
 // just mirror the class here.
