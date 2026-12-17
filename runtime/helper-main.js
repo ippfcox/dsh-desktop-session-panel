@@ -54,6 +54,10 @@ const SNAP_MARGIN = 36;
 // title (contains 'DeepSeek Harness'; the main view title carries the
 // em-dash suffix "— DeepSeek Harness", which wins over same-app dialogs).
 //
+// The header button is a three-state toggle: minimized -> restore+front,
+// visible-but-covered (GetForegroundWindow != hwnd) -> bring to front,
+// foreground -> minimize. 'state' reports {found, iconic, foreground}.
+//
 // A persistent PowerShell worker compiles the Win32 P/Invoke definitions once
 // (~2.5s on first use), then answers each 'state'/'toggle' request in ~100ms.
 // The worker exits when idle (WORKER_IDLE_MS) or when its stdin closes (the
@@ -75,14 +79,22 @@ public class DshWin {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int X, int Y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-  // Restore-side activation: plain SetForegroundWindow is usually refused by
+  static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+  static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+  const uint SWP_NOSIZE = 0x0001;
+  const uint SWP_NOMOVE = 0x0002;
+  // Bring-to-front activation: plain SetForegroundWindow is usually refused by
   // the Windows foreground lock when called from a background process. The
   // AttachThreadInput trick shares the input queue with whatever thread owns
-  // the foreground, which makes the activation go through. (C# 5 syntax only —
-  // Add-Type compiles with the legacy CodeDom provider.)
-  public static void ForceForeground(IntPtr hwnd) {
+  // the foreground, which makes the activation go through. If activation is
+  // still refused (e.g. a secure desktop like the lock screen), fall back to
+  // bouncing the window through the topmost band so it at least ends up on
+  // top of the normal z-order. (C# 5 syntax only — Add-Type compiles with the
+  // legacy CodeDom provider.)
+  public static bool ForceForeground(IntPtr hwnd) {
     IntPtr fg = GetForegroundWindow();
     uint dummy;
     uint fgThread = GetWindowThreadProcessId(fg, out dummy);
@@ -91,11 +103,18 @@ public class DshWin {
     if (fgThread != 0 && fgThread != myThread) {
       attached = AttachThreadInput(myThread, fgThread, true);
     }
+    bool ok = false;
     try {
-      SetForegroundWindow(hwnd);
+      ok = SetForegroundWindow(hwnd);
     } finally {
       if (attached) AttachThreadInput(myThread, fgThread, false);
     }
+    if (!ok) {
+      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+      SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+      ok = SetForegroundWindow(hwnd);
+    }
+    return ok;
   }
 }
 "@
@@ -140,15 +159,25 @@ while ($true) {
     } elseif ($mode -eq 'state') {
       $iconic = $false
       if ([DshWin]::IsIconic($hwnd)) { $iconic = $true }
-      $out.WriteLine('{"found":true,"iconic":' + $(if ($iconic) { 'true' } else { 'false' }) + '}')
+      $fg = $false
+      if ([DshWin]::GetForegroundWindow().ToInt64() -eq $hwnd.ToInt64()) { $fg = $true }
+      $out.WriteLine('{"found":true,"iconic":' + $(if ($iconic) { 'true' } else { 'false' }) + ',"foreground":' + $(if ($fg) { 'true' } else { 'false' }) + '}')
     } elseif ($mode -eq 'toggle') {
       if ([DshWin]::IsIconic($hwnd)) {
         [DshWin]::ShowWindow($hwnd, 9) | Out-Null
         [DshWin]::ForceForeground($hwnd)
         $out.WriteLine('{"ok":true,"action":"restored"}')
       } else {
-        [DshWin]::ShowWindow($hwnd, 6) | Out-Null
-        $out.WriteLine('{"ok":true,"action":"minimized"}')
+        # Three-state toggle: minimized -> restore; visible but covered (not
+        # the foreground window) -> bring to front; foreground -> minimize.
+        $fg = [DshWin]::GetForegroundWindow()
+        if ($fg.ToInt64() -eq $hwnd.ToInt64()) {
+          [DshWin]::ShowWindow($hwnd, 6) | Out-Null
+          $out.WriteLine('{"ok":true,"action":"minimized"}')
+        } else {
+          [DshWin]::ForceForeground($hwnd)
+          $out.WriteLine('{"ok":true,"action":"activated"}')
+        }
       }
     } else {
       $out.WriteLine('{"ok":false,"error":"bad mode"}')
