@@ -391,8 +391,8 @@ function render(snapshot) {
   countEl.textContent = sessions.length ? sessions.length + ' 个会话' : '';
   const currentId = (snapshot && typeof snapshot.currentSessionId === 'string') ? snapshot.currentSessionId : '';
 
-  const staleAfter = typeof snapshot.staleAfterMs === 'number' ? snapshot.staleAfterMs : 15000;
-  const age = snapshot.updatedAt ? Date.now() - snapshot.updatedAt : Infinity;
+  const staleAfter = snapshot && typeof snapshot.staleAfterMs === 'number' ? snapshot.staleAfterMs : 15000;
+  const age = snapshot && snapshot.updatedAt ? Date.now() - snapshot.updatedAt : Infinity;
   const stale = age > staleAfter;
   staleHintEl.style.display = stale ? 'block' : 'none';
   lastOverall = overallState(sessions, stale);

@@ -1,61 +1,66 @@
 # dsh-desktop-session-panel
 
-DeepSeek Harness 桌面会话面板插件：在桌面角落挂一个**置顶小窗**，实时显示所有会话的状态——DSH 主窗口最小化也能看到；同时在应用内会话面板注册一个"桌面面板"分区。
+[中文](./README.zh-CN.md) | **English**
 
-## 功能
+DeepSeek Harness desktop session panel plugin: keeps an **always-on-top mini window** in a screen corner showing the live status of every session — visible even while the DSH main window is minimized — and registers a "Desktop panel" section in the in-app session panel.
 
-- **桌面置顶小窗**：无边框、透明背景、固定屏幕角、不占任务栏；崩溃自动退避重启，配置变更自动热重载。
-- **五态会话状态**：等待回答/待审批（琥珀）> 运行中（蓝）> 失败（红）> 后台任务（紫）> 空闲（灰）——审批与提问通过 cordis 瀑布流（`approval/request`、`user-questions/request`）精确追踪，错误来自 `agent/error` / `api-session/error`，后台任务来自 jobs 服务；运行中的会话恢复后错误自动清除。
-- **实时进展预览**：监听 `agent/assistant-stream` 流式帧，把思考/回答的尾部窗口直接显示在会话行下（运行中蓝色高亮，最多 3 行）；插件激活前已在运行的会话会从会话日志尾部补种一次预览。
-- **整体状态灯**（窗口标题左侧的圆形按钮）：按紧迫程度汇总所有会话——宿主失联（红）> 失败（红）> 等待回答/审批（琥珀）> 运行中（蓝）> 后台任务（紫）> 全部空闲（绿）；悬停显示摘要。
-- **点击状态灯收起/展开**：收起时窗口向左上角收缩（位置不变），变成带圆角的小窗口、只装一颗状态灯，再点恢复；位置和收起状态会记忆（`ui-state.json`），下次启动保持原样。收起方块的实际边长按所在屏幕缩放比计算（100% 缩放屏上 Chromium 对窗口有约 48×56 物理像素的最小尺寸限制，固定 40 会被夹成矩形），保证任何屏幕下都是正方形。
-- **拖拽自动吸附**：拖动窗口靠近屏幕边缘（36px 内）自动贴边/贴角，松手即吸附并记住位置；**多屏支持**——吸附以窗口当前所在的显示器为准，副屏同样生效，位置记忆也按所在屏幕还原。
-- **主窗口一键管理**：展开状态时标题栏右侧有一个主窗口按钮，按主窗口实际状态三态切换——**最小化**→点击恢复并置前；**可见但被其他窗口覆盖**→点击拉到最前面；**在前台**→点击最小化。图标与悬停提示随状态切换（下箭头=最小化、层叠窗口=置前、上箭头=恢复），**展开期间每 2 秒轮询窗口状态**（`GetForegroundWindow` 判定前台），用任务栏/Alt+Tab 切换后图标也会同步；**点击命令按上一次轮询缓存的状态下发**（点击瞬间的实时前台判定会被点击本身抢焦点、输入法候选窗等瞬时窗口干扰而失真），面板窗口 `focusable: false` 永不抢你的焦点；置前用三级升级策略并**验证前台真的切过去了**（AttachThreadInput 技巧 → ALT 按键+技巧 → 临时清零系统前台锁超时），SetForegroundWindow 返回 true 不代表激活成功（可能被静默拒绝），验证失败就升级下一级、全失败则如实上报（图标不乱翻、立即重轮询）；通过 Win32（EnumWindows 定位 + IsIconic/ShowWindow/SetWindowPos）跨进程操作，常驻 PowerShell worker 预编译 P/Invoke（首次约 1.6s、之后每次点击约 100ms，空闲 10 分钟自动退出）。
-- **任务耗时**：每行显示最近一次任务的用时 ⏱️（回合间暂停不停表，新一轮人类输入才重新计时）。
-- **会话信息**（每会话一行）：
-  - 标题（子代理带"子"标记）、完整工作目录
-  - 信息行：模型 · 上下文占用圆环+百分比（≥80% 琥珀警示）· 回合数 · 任务耗时 · 待办进度
-- **悬停提示**：权限模式、Token 用量（入/出/缓存读）、上次提问时间、目标、计划状态、当前进展全文等。
-- **活跃会话置顶排序**：运行中/等待中的会话固定排在最前，并行任务按开始时间稳定排序；有任务活跃时刷新节奏自动加快（1s）。
-- **右键菜单**：取消/恢复置顶、退出面板。
-- **点击跳转**：点击任意会话行，DSH 主窗口立即切换到该会话（桌面窗口 → 宿主文件桥 → 应用内桥接组件 → `uiWorkspace.openSession`）。
-- **当前会话高亮**：主窗口正在查看的会话在桌面面板里亮蓝色左边条高亮（应用内桥接组件反向回传）。
-- **应用内分区**：会话面板（会话标题栏图标）Environment 下方同步显示同一份数据（五态状态点）。
+![Expanded panel](./docs/screenshots/expanded.png)
+![Collapsed panel](./docs/screenshots/collapsed.png)
 
-## 数据通道
+*The screenshots above use fictional demo data.*
 
-宿主插件监听会话事件，定期把快照原子写入 `~/.dsh/dsh-desktop-session-panel/snapshot.json`；桌面 helper（独立 Electron 进程）直接读取该文件渲染，不经过网络端口。
+## Features
 
-## 安装（DeepSeek Harness Desktop）
+- **Desktop always-on-top mini window**: frameless, transparent background, fixed to a screen corner, no taskbar entry; auto-restarts with backoff on crash, hot-reloads on config changes.
+- **Five-state session status**: waiting for answer/approval (amber) > running (blue) > failed (red) > background task (purple) > idle (gray) — approvals and questions are tracked precisely through the cordis waterfall (`approval/request`, `user-questions/request`), errors come from `agent/error` / `api-session/error`, background tasks come from the jobs service; errors clear automatically once a running session recovers.
+- **Live progress preview**: listens to `agent/assistant-stream` frames and shows the tail window of thinking/answer directly under the session row (blue highlight while running, at most 3 lines); sessions already running before plugin activation are seeded once from the tail of their session log.
+- **Overall status light** (round button left of the window title): aggregates all sessions by urgency — host unreachable (red) > failed (red) > waiting for answer/approval (amber) > running (blue) > background task (purple) > all idle (green); hovering shows a summary.
+- **Click the status light to collapse/expand**: when collapsed the window shrinks toward the top-left corner (position kept) into a small rounded window holding only the status light; click again to restore; position and collapsed state are remembered (`ui-state.json`) and survive restarts. The collapsed square's side length is computed from the scale factor of the display the window sits on (on 100%-scale monitors Chromium clamps top-level windows to a ~48×56 physical-pixel minimum, so a fixed 40 DIP gets clamped into a rectangle), keeping it a square on any display.
+- **Drag-to-snap**: dragging the window near a screen edge (within 36px) auto-snaps to that edge/corner; releasing snaps it and remembers the position; **multi-monitor aware** — snapping uses the monitor the window currently sits on, and position memory is restored per monitor.
+- **One-click main window management**: when expanded, a main-window button sits at the right of the title bar and tri-states on the main window's actual state — **minimized** → click restores and raises it; **visible but covered by other windows** → click raises it to the front; **in foreground** → click minimizes it. Icon and hover hint follow the state (down arrow = minimize, layered windows = raise, up arrow = restore); **while expanded the window state is polled every 2 seconds** (`GetForegroundWindow` decides foreground), so the icon also syncs after taskbar/Alt+Tab switches; **click commands are dispatched from the last polled state** (real-time foreground detection at click moment is distorted because the click itself can steal activation, and transient windows such as IME candidates briefly hold foreground), and the panel window is `focusable: false` so it never steals your focus; raising uses a three-tier escalation and **verifies that foreground actually switched** (AttachThreadInput trick → ALT keypress + trick → temporarily zeroing the system foreground-lock timeout): `SetForegroundWindow` returning true does not mean activation succeeded (it can be silently denied), on failed verification it escalates to the next tier, and if all tiers fail it reports honestly (the icon never flips on its own and a re-poll follows immediately); everything is cross-process Win32 (EnumWindows locate + IsIconic/ShowWindow/SetWindowPos) with a resident PowerShell worker pre-compiling P/Invoke (~1.6s first time, ~100ms per click afterwards, auto-exits after 10 minutes idle).
+- **Task duration**: every row shows the duration of its most recent task ⏱️ (the clock pauses between turns and restarts on the next human input).
+- **Session info** (one row per session): title (subagents carry a "sub" tag), full working directory; info line: model · context-usage ring + percentage (amber warning at ≥80%) · turn count · task duration · todo progress.
+- **Hover tooltip**: permission mode, token usage (input/output/cache-read), last prompt time, goal, plan state, full current progress, and more.
+- **Active sessions pinned on top**: running/waiting sessions stay at the top, parallel tasks keep a stable order by start time; the refresh cadence speeds up automatically (1s) while tasks are active.
+- **Right-click menu**: unpin/restore pin, quit the panel.
+- **Click to jump**: clicking any session row switches the DSH main window to that session (desktop window → host file bridge → in-app bridge component → `uiWorkspace.openSession`).
+- **Current-session highlight**: the session currently open in the main window is highlighted in the desktop panel with a bright blue left bar (reported back by the in-app bridge component).
+- **In-app section**: the session panel (icon in the session title bar) shows the same data under Environment (five-state status dots).
 
-1. 前置：本机存在 Electron 运行时。默认按顺序解析：`config.json` 的 `electronPath` → 环境变量 `DSH_DESKTOP_PANEL_ELECTRON_PATH` → `~/.dsh/electron/`（Windows 下为 `electron.exe`）。
-2. 在 Desktop 的插件管理中选择"本地目录安装"，指向本目录。
-3. 启用插件 `desktop-session-panel`。
+## Data flow
 
-## 配置
+The host plugin listens to session events and periodically writes a snapshot atomically to `~/.dsh/dsh-desktop-session-panel/snapshot.json`; the desktop helper (a separate Electron process) reads that file directly to render — no network port involved.
 
-配置文件 `~/.dsh/dsh-desktop-session-panel/config.json`（不存在时使用默认值）：
+## Installation (DeepSeek Harness Desktop)
 
-| 键 | 默认 | 说明 |
+1. Prerequisite: an Electron runtime on the machine. Resolution order by default: `electronPath` in `config.json` → environment variable `DSH_DESKTOP_PANEL_ELECTRON_PATH` → `~/.dsh/electron/` (`electron.exe` on Windows).
+2. In Desktop's plugin management choose "install from local directory" and point it at this directory.
+3. Enable the plugin `desktop-session-panel`.
+
+## Configuration
+
+Config file `~/.dsh/dsh-desktop-session-panel/config.json` (defaults apply when absent):
+
+| Key | Default | Description |
 |---|---|---|
-| `enabled` | `true` | 是否拉起桌面窗口 |
-| `corner` | `top-right` | 屏幕角：`top-right` / `top-left` / `bottom-right` / `bottom-left` |
-| `margin` | `24` | 距屏幕边缘像素 |
-| `width` / `height` | `320` / `340` | 窗口尺寸 |
-| `refreshMs` | `2000` | 快照刷新周期 |
-| `maxSessions` | `12` | 最多显示的会话数 |
-| `electronPath` | — | Electron 可执行文件路径 |
+| `enabled` | `true` | Whether to launch the desktop window |
+| `corner` | `top-right` | Screen corner: `top-right` / `top-left` / `bottom-right` / `bottom-left` |
+| `margin` | `24` | Pixels from the screen edge |
+| `width` / `height` | `320` / `340` | Window size |
+| `refreshMs` | `2000` | Snapshot refresh period |
+| `maxSessions` | `12` | Maximum number of sessions shown |
+| `electronPath` | — | Path to the Electron executable |
 
-## 已知限制
+## Known limitations
 
-- "运行中 / 等待回答"状态以插件激活后观察到的事件为准；激活前已挂起的状态要等下一个事件才准确。
-- 置顶、无边框行为在 Linux Wayland 下可能不可用。
-- Desktop 版本升级后若行为异常，可能需要跟随调整。
+- The "running / waiting" states are based on events observed after plugin activation; states pending before activation become accurate only at the next event.
+- Always-on-top and frameless behavior may not work under Linux Wayland.
+- After Desktop version upgrades, behavior may change and need follow-up adjustments.
 
-## 开发文档
+## Development docs
 
-架构与实现细节见 [docs/DETAIL.md](docs/DETAIL.md)。
+Architecture and implementation details: [docs/DETAIL.md](docs/DETAIL.md) (Chinese).
 
-## 许可证
+## License
 
 [MIT](LICENSE)
