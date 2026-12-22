@@ -47,6 +47,16 @@ const WIDTH = Math.min(800, Math.max(220, Number(process.env.DSP_WIDTH) || 320))
 const HEIGHT = Math.min(900, Math.max(140, Number(process.env.DSP_HEIGHT) || 300));
 const HOST_PID = Number(process.env.DSP_HOST_PID) || 0;
 const COLLAPSED_SIZE = 40;
+// Chromium/Windows clamps top-level windows to a minimum physical size
+// (~48x56 px): on a 100%-scaled monitor a 40x40-DIP collapsed window came
+// out 48x56 — a rectangle, not the intended rounded square. Size the
+// collapsed square per display so it always clears the minimum: on 100%
+// screens that means 56 DIP, on higher scales 40 DIP still suffices (60+ px).
+const COLLAPSED_MIN_PX = 56;
+function collapsedSizeFor(display) {
+  const scale = display && display.scaleFactor > 0 ? display.scaleFactor : 1;
+  return Math.max(COLLAPSED_SIZE, Math.ceil(COLLAPSED_MIN_PX / scale));
+}
 const SNAP_MARGIN = 36;
 
 // Win32 main-window control, via PowerShell (same user session, no elevation
@@ -443,12 +453,16 @@ function savedPosition() {
 }
 
 function boundsFor(isCollapsed) {
-  const w = isCollapsed ? COLLAPSED_SIZE : WIDTH;
-  const h = isCollapsed ? COLLAPSED_SIZE : HEIGHT;
   const saved = savedPosition();
+  const disp = saved
+    ? displayFor({ x: saved.x, y: saved.y, width: 1, height: 1 })
+    : null;
+  const cs = collapsedSizeFor(disp);
+  const w = isCollapsed ? cs : WIDTH;
+  const h = isCollapsed ? cs : HEIGHT;
   if (saved) {
     // Clamp to the screen the saved position belongs to (may be secondary).
-    const area = displayFor({ x: saved.x, y: saved.y, width: 1, height: 1 }).workArea;
+    const area = disp.workArea;
     return clampBounds({ x: saved.x, y: saved.y, width: w, height: h }, area);
   }
   const pos = cornerPosition(w, h);
@@ -539,8 +553,9 @@ app.whenReady().then(() => {
     const area = displayFor(b).workArea;
     // The top-left never moves: the window shrinks/grows around it, so the
     // header light stays visually in place.
-    const w = next ? COLLAPSED_SIZE : WIDTH;
-    const h = next ? COLLAPSED_SIZE : HEIGHT;
+    const cs = collapsedSizeFor(displayFor(b));
+    const w = next ? cs : WIDTH;
+    const h = next ? cs : HEIGHT;
     const target = clampBounds({ x: b.x, y: b.y, width: w, height: h }, area);
     writeState({ collapsed: next, x: target.x, y: target.y });
     win.setBounds(target, true);
