@@ -513,7 +513,20 @@ app.whenReady().then(() => {
     moveTimer = setTimeout(() => {
       moveTimer = null;
       if (!win || win.isDestroyed()) return;
-      const b = win.getBounds();
+      const b0 = win.getBounds();
+      // The collapsed square's side length depends on the display scale factor.
+      // Recompute it once the window settles on its (possibly different)
+      // monitor: collapsing on a high-DPI screen and dragging onto a 100%
+      // screen would otherwise land below Chromium's minimum window size
+      // (clamped into a rectangle), and collapsing on a 100% screen then
+      // dragging onto a high-DPI screen would keep the wrong, oversized size.
+      let b = b0;
+      if (collapsed) {
+        const cs = collapsedSizeFor(displayFor(b0));
+        if (b0.width !== cs || b0.height !== cs) {
+          b = { x: b0.x, y: b0.y, width: cs, height: cs };
+        }
+      }
       // Snap against the screen the window settled on, not the primary one.
       const area = displayFor(b).workArea;
       const distLeft = b.x - area.x;
@@ -526,7 +539,7 @@ app.whenReady().then(() => {
       const snapY = distTop <= SNAP_MARGIN ? area.y
         : distBottom <= SNAP_MARGIN ? area.y + area.height - b.height
         : b.y;
-      if (snapX !== b.x || snapY !== b.y) {
+      if (snapX !== b0.x || snapY !== b0.y || b.width !== b0.width || b.height !== b0.height) {
         win.setBounds({ x: snapX, y: snapY, width: b.width, height: b.height }, false);
       }
       writeState({ x: snapX, y: snapY });
