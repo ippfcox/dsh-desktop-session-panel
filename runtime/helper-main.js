@@ -75,6 +75,10 @@ const SNAP_MARGIN = 36;
 // win32Chain so exactly one is in flight at a time.
 const WIN32_WORKER_PS = String.raw`
 $ErrorActionPreference = 'Stop'
+# UTF-8 on both ends: the default console code page (GBK on zh-CN Windows)
+# would transcode the snapshot JSON (Chinese session titles) on the way out.
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
