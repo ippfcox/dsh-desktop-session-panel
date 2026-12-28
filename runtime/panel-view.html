@@ -18,15 +18,35 @@
     border: 1px solid rgba(255, 255, 255, 0.09);
     transition: border-radius 0.18s ease;
   }
-  /* Overlap emphasis: when the panel sits on top of the same-toned DSH main
-     window, an inset ring + denser background keeps it visible. The window is
-     transparent, so an outer shadow would be clipped by its bounds: inset
-     only. The main process pushes the flag (see the overlap timer). */
-  #panel.overlap {
-    border-color: rgba(47, 129, 247, 0.9);
-    box-shadow: inset 0 0 0 2px rgba(47, 129, 247, 0.75), inset 0 0 26px rgba(47, 129, 247, 0.16);
-    background: rgba(22, 24, 30, 0.97);
+  /* Permanent edge glow: layered inset shadows fall off smoothly from the
+     border inward (an inside-to-outside gradient), tinted with the status
+     light's color and breathing at the same period as the light. The window
+     is transparent, so an outer glow would be clipped by its bounds: inset
+     only. */
+  #panel::after {
+    content: '';
+    position: absolute; inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 10;
+    --edge-rgb: 63, 185, 80;
+    box-shadow:
+      inset 0 0 2px 1px rgba(var(--edge-rgb), .85),
+      inset 0 0 10px 2px rgba(var(--edge-rgb), .45),
+      inset 0 0 26px 4px rgba(var(--edge-rgb), .18),
+      inset 0 0 48px 8px rgba(var(--edge-rgb), .07);
   }
+  #panel:has(#light.working)::after { --edge-rgb: 163, 113, 247; animation: edgePulse 2.4s ease-in-out infinite; }
+  #panel:has(#light.running)::after { --edge-rgb: 47, 129, 247; animation: edgePulse 1.6s ease-in-out infinite; }
+  #panel:has(#light.asking)::after  { --edge-rgb: 210, 153, 34; animation: edgePulse 1.2s ease-in-out infinite; }
+  #panel:has(#light.failed)::after,
+  #panel:has(#light.stale)::after   { --edge-rgb: 248, 81, 73; animation: edgePulse 1.1s ease-in-out infinite; }
+  html.light #panel:has(#light.working)::after { --edge-rgb: 130, 80, 223; }
+  html.light #panel:has(#light.running)::after { --edge-rgb: 9, 105, 218; }
+  html.light #panel:has(#light.asking)::after  { --edge-rgb: 154, 103, 0; }
+  html.light #panel:has(#light.failed)::after,
+  html.light #panel:has(#light.stale)::after   { --edge-rgb: 207, 34, 46; }
+  @keyframes edgePulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
   /* Theme: JS resolves light/dark (snapshot theme first, system scheme as the
      fallback) onto <html class="light">; the blocks below scope all light
      overrides to it instead of the raw prefers-color-scheme media query. */
@@ -35,11 +55,6 @@
   html.light #count { background: rgba(0, 0, 0, 0.07); }
   html.light .preview { color: rgba(0, 0, 0, 0.62); }
   html.light .preview.live { color: #0550ae; }
-  html.light #panel.overlap {
-    border-color: rgba(9, 105, 218, 0.85);
-    box-shadow: inset 0 0 0 2px rgba(9, 105, 218, 0.55), inset 0 0 26px rgba(9, 105, 218, 0.1);
-    background: rgba(252, 252, 254, 0.98);
-  }
 
   /* --- header ---------------------------------------------------------- */
   #header {

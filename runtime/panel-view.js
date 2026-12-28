@@ -19,11 +19,6 @@ const applyTheme = () => {
   document.documentElement.classList.toggle('light', t === 'light');
 };
 window.matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', applyTheme);
-// Overlap emphasis pushed by the main process (panel vs DSH main window).
-ipcRenderer.on('panel:overlap', (_event, on) => {
-  const panelEl = document.getElementById('panel');
-  if (panelEl) panelEl.classList.toggle('overlap', !!on);
-});
 const listEl = document.getElementById('list');
 const countEl = document.getElementById('count');
 const lightEl = document.getElementById('light');

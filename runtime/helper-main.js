@@ -624,45 +624,9 @@ app.whenReady().then(() => {
     menu.popup({ window: win });
   });
 
-  // Overlap emphasis: every 2s compare the panel bounds with the DSH main
-  // window rect; on intersection tell the renderer to light its ring so the
-  // panel stays visible when it overlaps the same-toned DSH window.
-  let overlapOn = false;
-  const overlapTimer = setInterval(() => {
-    if (!win || win.isDestroyed()) return;
-    win32('state')
-      .then((st) => {
-        if (!st || st.found !== true || !Array.isArray(st.rect) || st.rect.length < 4) return;
-        const [l, t, r, b] = st.rect.map(Number);
-        if (!Number.isFinite(l) || !Number.isFinite(t) || !Number.isFinite(r) || !Number.isFinite(b) || r <= l || b <= t) return;
-        // The rect is in physical pixels; convert with the scale factor of the
-        // display its center sits on (mixed-DPI safe).
-        const cx = (l + r) / 2;
-        const cy = (t + b) / 2;
-        const disp =
-          screen
-            .getAllDisplays()
-            .find((d) => {
-              const s = d.scaleFactor || 1;
-              return cx >= d.bounds.x * s && cx < (d.bounds.x + d.bounds.width) * s && cy >= d.bounds.y * s && cy < (d.bounds.y + d.bounds.height) * s;
-            }) ?? screen.getPrimaryDisplay();
-        const scale = disp.scaleFactor || 1;
-        const pb = win.getBounds();
-        const mx = l / scale;
-        const my = t / scale;
-        const mw = (r - l) / scale;
-        const mh = (b - t) / scale;
-        const ix = Math.min(pb.x + pb.width, mx + mw) - Math.max(pb.x, mx);
-        const iy = Math.min(pb.y + pb.height, my + mh) - Math.max(pb.y, my);
-        const next = ix > 0 && iy > 0;
-        if (next !== overlapOn) {
-          overlapOn = next;
-          if (win && !win.isDestroyed()) win.webContents.send('panel:overlap', next);
-        }
-      })
-      .catch(() => {});
-  }, 2000);
-  overlapTimer.unref?.();
+  // The panel's edge glow is permanent (see panel-view.html), so there is
+  // no overlap detection anymore; the worker 'state' mode now serves only
+  // the main-window minimize/restore poll.
 
   // Host liveness: on Windows the job object usually reaps us with the host;
   // this covers POSIX and job-less launches.
