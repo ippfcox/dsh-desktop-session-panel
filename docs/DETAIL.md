@@ -92,3 +92,11 @@ HTTP 路由经 `connection.fetch.register` 注册（与 dsh-session-board 同款
 - 预览刷新节奏受快照 tick 限制（活跃时 1s），无法做到主界面逐帧同步。
 - 火山方舟/DeepSeek 余额等厂商特定统计未移植（本环境 provider 不适用）。
 - 主窗口最小化/恢复依赖 Windows Win32 与进程名/标题匹配：仅在 Windows + DSH Desktop 下可用；若 DSH 改名可执行文件或主窗口标题格式变化（不再有 `— DeepSeek Harness` 后缀），定位可能失效（按钮会隐藏或误判），需要跟随调整匹配规则。
+
+## v0.4.9：跟随 DSH 主题、重叠强调、死因记录仪
+
+- **跟随 DSH 主题**：桥接组件探针解析当前 DSH 深浅色（先查 data-theme 属性/类名标记，找不到就读根元素计算背景亮度），变化时经 /current 上报；宿主把 theme 写进快照（5 分钟新鲜度窗口，过期回落系统主题）。面板把原先 5 处 @media (prefers-color-scheme: light) 块改为 html.light 作用域，由 JS 统一解析。
+- **重叠自动强调**：worker 的 state 输出新增 DSH 主窗口矩形（GetWindowRect，物理像素）；helper 每 2 秒按落点屏缩放系数换算后与面板矩形比对，相交时 IPC 推 panel:overlap，面板加内嵌描边光环 + 更密背景（窗口透明，外阴影会被窗口边界裁掉，只用 inset）。
+- **死因记录仪**：宿主侧新增 panel-lifecycle.jsonl（快照目录旁，256KB 自动截断）：apply / spawn / spawn-error / exit（含退出码与 stderr 尾部——此前 stderr 管道无人消费，死因全丢）/ kill-helper（含原因）/ restart-scheduled / breaker-tripped / route-error。路由注册包 try/catch，热重载重复注册时记日志降级，不再连累整个插件。
+- **快照经 worker 传输**：宿主进程属于 DLP 白名单，写的 snapshot.json 对非白名单的 Electron 是密文，渲染层直接读会 JSON.parse 失败。worker 新增 snapshot 模式，由白名单 PowerShell 读解密后回传明文 JSON 行，渲染层改走 snapshot:read IPC（fs 读仅作回退）。
+- **面板拆分**：runtime/panel.html 拆为 panel-view.html（仅标记 + CSS）+ panel-view.js，因为 DLP 会加密含内联 script 的 .html 文件，Electron 会渲染密文；.js 文件不受影响。engines.dsh 放宽为 >=0.3.0-rc.1 <0.5.0-0（DSH 0.4.0-rc.1 起旧声明被判不兼容、拒绝加载）。

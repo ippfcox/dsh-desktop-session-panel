@@ -36,7 +36,7 @@
  * watched by the helper, so data updates need no restart.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,10 +133,47 @@ export function apply(ctx) {
   // component; surfaced in the snapshot so the desktop panel can highlight it.
   let currentSessionId = '';
 
+  // DSH UI theme ('light' | 'dark') reported by the in-app bridge component;
+  // surfaced in the snapshot so the desktop panel can follow it. Kept only
+  // while fresh: the bridge stops reporting when the web GUI goes away and
+  // the panel then falls back to the system scheme.
+  let currentTheme = null;
+  let currentThemeAt = 0;
+
+  // Death-cause recorder: every lifecycle decision lands on disk next to the
+  // snapshot, so a disappearance (e.g. after a profile hot-reload) can be
+  // diagnosed after the fact instead of being lost with the log pipe.
+  const lifecyclePath = join(dataDir, 'panel-lifecycle.jsonl');
+  const logLifecycle = (ev, extra) => {
+    try {
+      appendFileSync(lifecyclePath, JSON.stringify({ ts: Date.now(), ev, ...(extra || {}) }) + '\n');
+      if (statSync(lifecyclePath).size > 256 * 1024) {
+        const lines = readFileSync(lifecyclePath, 'utf8').split('\n').filter(Boolean);
+        writeFileSync(lifecyclePath, lines.slice(-400).join('\n') + '\n');
+      }
+    } catch {
+      /* diagnostics must never break the plugin */
+    }
+  };
+
+  // Route registration must never take the whole plugin down on a double
+  // register (profile hot-reload re-applies plugins); log and degrade instead.
+  const regRoute = (route) => {
+    try {
+      return ctx.connection.fetch.register(route);
+    } catch (e) {
+      logLifecycle('route-error', { path: route?.path ?? null, message: e instanceof Error ? e.message : String(e) });
+      return undefined;
+    }
+  };
+
   const info = (message) => ctx.logger?.info?.(`[desktop-session-panel] ${message}`);
   const warn = (message) => ctx.logger?.warn?.(`[desktop-session-panel] ${message}`);
 
   const isDesktopHost = Boolean(process.versions.electron);
+
+  // First thing after all helpers above exist: prove apply() actually ran.
+  logLifecycle('apply', { desktop: isDesktopHost, pid: process.pid });
 
   const readConfig = () => {
     try {
@@ -622,6 +659,9 @@ export function apply(ctx) {
       // Session open in the DSH main view (reported by the in-app bridge);
       // only kept while that session is still tracked.
       currentSessionId: currentSessionId && liveIds.has(currentSessionId) ? currentSessionId : null,
+      // DSH UI theme for the desktop panel to follow; null when the bridge has
+      // not reported recently (the panel then falls back to the system scheme).
+      theme: Date.now() - currentThemeAt < 5 * 60_000 ? currentTheme : null,
       sessions: sessions.slice(0, readConfig().maxSessions),
     };
     return JSON.stringify(snapshot);
@@ -646,7 +686,7 @@ export function apply(ctx) {
   {
     ctx.effect(
       () =>
-        ctx.connection.fetch.register({
+        regRoute({
           path: `${ROUTE_SEGMENT}/snapshot`,
           methods: ['GET'],
           fetch: () => {
@@ -669,7 +709,7 @@ export function apply(ctx) {
     // so the desktop panel can highlight the row being viewed.
     ctx.effect(
       () =>
-        ctx.connection.fetch.register({
+        regRoute({
           path: `${ROUTE_SEGMENT}/bridge`,
           methods: ['GET'],
           fetch: () => {
@@ -690,7 +730,7 @@ export function apply(ctx) {
 
     ctx.effect(
       () =>
-        ctx.connection.fetch.register({
+        regRoute({
           path: `${ROUTE_SEGMENT}/jump-consume`,
           methods: ['POST'],
           requestBody: 'buffered',
@@ -715,7 +755,7 @@ export function apply(ctx) {
 
     ctx.effect(
       () =>
-        ctx.connection.fetch.register({
+        regRoute({
           path: `${ROUTE_SEGMENT}/current`,
           methods: ['POST'],
           requestBody: 'buffered',
@@ -727,6 +767,11 @@ export function apply(ctx) {
               /* treat as empty */
             }
             currentSessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+            const theme = body?.theme === 'light' || body?.theme === 'dark' ? body.theme : null;
+            if (theme) {
+              currentTheme = theme;
+              currentThemeAt = Date.now();
+            }
             return Response.json({ ok: true });
           },
         }),
@@ -754,10 +799,11 @@ export function apply(ctx) {
   const currentGeometry = (cfg) =>
     `${cfg.enabled}|${cfg.corner}|${cfg.margin}|${cfg.width}|${cfg.height}`;
 
-  const killHelper = () => {
+  const killHelper = (reason) => {
     generation += 1;
     const dead = child;
     child = undefined;
+    logLifecycle('kill-helper', { reason: reason || 'unspecified', hadChild: Boolean(dead) });
     if (dead) {
       try {
         dead.kill();
@@ -797,6 +843,7 @@ export function apply(ctx) {
     // (setting it to '' aborts Electron outright).
     delete env.ELECTRON_RUN_AS_NODE;
     const gen = generation;
+    let stderrTail = '';
     try {
       child = spawn(electron, [HELPER_MAIN], {
         cwd: dshHome(),
@@ -805,24 +852,42 @@ export function apply(ctx) {
         stdio: ['ignore', 'ignore', 'pipe'],
       });
     } catch (e) {
+      logLifecycle('spawn-error', { message: e instanceof Error ? e.message : String(e) });
       warn(`helper spawn failed: ${e instanceof Error ? e.message : String(e)}`);
       child = undefined;
       return;
     }
+    // The stderr pipe has no other consumer; keep the tail so an exit reason
+    // is not lost when the helper dies.
+    child.stderr?.on('data', (chunk) => {
+      stderrTail = (stderrTail + chunk.toString()).slice(-4000);
+    });
     lastStartAt = Date.now();
     geometry = currentGeometry(cfg);
+    logLifecycle('spawn', { pid: child.pid ?? null, electron });
     info(`desktop helper started (pid=${child.pid ?? '?'}, electron=${electron})`);
-    child.once('error', (e) => warn(`helper error: ${e instanceof Error ? e.message : String(e)}`));
-    child.once('exit', (code) => {
+    child.once('error', (e) => {
+      logLifecycle('spawn-error', { message: e instanceof Error ? e.message : String(e) });
+      warn(`helper error: ${e instanceof Error ? e.message : String(e)}`);
+    });
+    child.once('exit', (code, signal) => {
+      logLifecycle('exit', {
+        code: code ?? null,
+        signal: signal ?? null,
+        intentional: gen !== generation || stopping,
+        stderrTail: stderrTail.slice(-2000),
+      });
       if (gen !== generation || stopping) return; // replaced intentionally or torn down
       child = undefined;
       if (Date.now() - lastStartAt > STABLE_RUN_MS) failures = 0;
       failures += 1;
       if (failures > MAX_RESTART_FAILURES) {
+        logLifecycle('breaker-tripped', { failures });
         warn(`helper crashed ${failures} consecutive times; circuit breaker tripped, no more restarts`);
         return;
       }
       const delay = Math.min(30_000, 750 * 2 ** (failures - 1));
+      logLifecycle('restart-scheduled', { delay, failures });
       warn(`helper exited (code=${code}); restarting in ${delay}ms (attempt ${failures})`);
       restartTimer = setTimeout(() => {
         restartTimer = undefined;
@@ -833,7 +898,7 @@ export function apply(ctx) {
   };
 
   const restartHelper = () => {
-    killHelper();
+    killHelper('restart');
     const gen = generation;
     const timer = setTimeout(() => {
       if (gen === generation && !stopping) spawnHelper();
@@ -851,7 +916,7 @@ export function apply(ctx) {
       if (isDesktopHost) {
         const cfg = readConfig();
         if (!cfg.enabled) {
-          if (child) killHelper();
+          if (child) killHelper('disabled');
         } else if (currentGeometry(cfg) !== geometry) {
           info('config changed; restarting the desktop helper to apply geometry');
           restartHelper();
@@ -877,7 +942,7 @@ export function apply(ctx) {
       generation += 1;
       if (tickTimer) clearTimeout(tickTimer);
       if (restartTimer) clearTimeout(restartTimer);
-      killHelper();
+      killHelper('teardown');
     };
   }, 'desktop-session-panel: lifecycle');
 

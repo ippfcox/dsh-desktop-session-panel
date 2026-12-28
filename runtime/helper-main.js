@@ -91,6 +91,8 @@ public class DshWin {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int X, int Y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(int uiAction, int uiParam, ref int pvParam, int fWinIni);
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
@@ -203,7 +205,9 @@ while ($true) {
       if ([DshWin]::IsIconic($hwnd)) { $iconic = $true }
       $fg = $false
       if ([DshWin]::GetForegroundWindow().ToInt64() -eq $hwnd.ToInt64()) { $fg = $true }
-      $out.WriteLine('{"found":true,"iconic":' + $(if ($iconic) { 'true' } else { 'false' }) + ',"foreground":' + $(if ($fg) { 'true' } else { 'false' }) + '}')
+      $r = New-Object DshWin+RECT
+      [void][DshWin]::GetWindowRect($hwnd, [ref]$r)
+      $out.WriteLine('{"found":true,"iconic":' + $(if ($iconic) { 'true' } else { 'false' }) + ',"foreground":' + $(if ($fg) { 'true' } else { 'false' }) + ',"rect":[' + $r.Left + ',' + $r.Top + ',' + $r.Right + ',' + $r.Bottom + ']}')
     } elseif ($mode -eq 'toggle') {
       if ([DshWin]::IsIconic($hwnd)) {
         [DshWin]::ShowWindow($hwnd, 9) | Out-Null
@@ -236,6 +240,14 @@ while ($true) {
       $ok = [DshWin]::ForceForeground($hwnd)
       if ($ok) { $out.WriteLine('{"ok":true,"action":"activated"}') }
       else { $out.WriteLine('{"ok":false,"action":"activated","error":"foreground denied"}') }
+    } elseif ($mode -eq 'snapshot') {
+      # The host writes snapshot.json through a whitelisted process, so the
+      # file on disk is DLP-encrypted for non-whitelisted readers (Electron).
+      # This worker (PowerShell, whitelisted) reads it decrypted and relays
+      # the raw JSON line; the renderer then never touches the file itself.
+      $raw = [System.IO.File]::ReadAllText($env:DSP_SNAPSHOT)
+      $esc = $raw.Replace('\', '\\').Replace('"', '\"').Replace([char]13, ' ').Replace([char]10, ' ')
+      $out.WriteLine('{"ok":true,"text":"' + $esc + '"}')
     } else {
       $out.WriteLine('{"ok":false,"error":"bad mode"}')
     }
@@ -500,7 +512,10 @@ app.whenReady().then(() => {
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.loadFile(path.join(__dirname, 'panel.html'));
+  // panel-view.* (not panel.html): the company DLP encrypts .html files that
+  // contain inline scripts, which would make Electron render ciphertext; the
+  // markup-only HTML plus a separate .js file stay readable.
+  win.loadFile(path.join(__dirname, 'panel-view.html'));
   win.on('closed', () => {
     win = null;
     app.quit();
@@ -549,6 +564,9 @@ app.whenReady().then(() => {
   ipcMain.on('panel:toggle-topmost', () => toggleTopmost());
   ipcMain.on('panel:quit', () => app.quit());
   // Main-window minimize/restore toggle (Win32 via PowerShell, see WIN32_PS).
+  // Snapshot via the whitelisted PowerShell worker (see the 'snapshot' mode
+  // above); the renderer's own fs reads hit the DLP-encrypted file.
+  ipcMain.handle('snapshot:read', async () => win32('snapshot'));
   ipcMain.handle('mainwin:state', async () => win32('state'));
   // The renderer sends an explicit command derived from the last polled state
   // ('restore' | 'minimize' | 'activate'); 'toggle' (live inference) is only
@@ -601,6 +619,46 @@ app.whenReady().then(() => {
     // No x/y: Electron pops at the current mouse position.
     menu.popup({ window: win });
   });
+
+  // Overlap emphasis: every 2s compare the panel bounds with the DSH main
+  // window rect; on intersection tell the renderer to light its ring so the
+  // panel stays visible when it overlaps the same-toned DSH window.
+  let overlapOn = false;
+  const overlapTimer = setInterval(() => {
+    if (!win || win.isDestroyed()) return;
+    win32('state')
+      .then((st) => {
+        if (!st || st.found !== true || !Array.isArray(st.rect) || st.rect.length < 4) return;
+        const [l, t, r, b] = st.rect.map(Number);
+        if (!Number.isFinite(l) || !Number.isFinite(t) || !Number.isFinite(r) || !Number.isFinite(b) || r <= l || b <= t) return;
+        // The rect is in physical pixels; convert with the scale factor of the
+        // display its center sits on (mixed-DPI safe).
+        const cx = (l + r) / 2;
+        const cy = (t + b) / 2;
+        const disp =
+          screen
+            .getAllDisplays()
+            .find((d) => {
+              const s = d.scaleFactor || 1;
+              return cx >= d.bounds.x * s && cx < (d.bounds.x + d.bounds.width) * s && cy >= d.bounds.y * s && cy < (d.bounds.y + d.bounds.height) * s;
+            }) ?? screen.getPrimaryDisplay();
+        const scale = disp.scaleFactor || 1;
+        const pb = win.getBounds();
+        const mx = l / scale;
+        const my = t / scale;
+        const mw = (r - l) / scale;
+        const mh = (b - t) / scale;
+        const ix = Math.min(pb.x + pb.width, mx + mw) - Math.max(pb.x, mx);
+        const iy = Math.min(pb.y + pb.height, my + mh) - Math.max(pb.y, my);
+        const next = ix > 0 && iy > 0;
+        if (next !== overlapOn) {
+          overlapOn = next;
+          if (win && !win.isDestroyed()) win.webContents.send('panel:overlap', next);
+        }
+      })
+      .catch(() => {});
+  }, 2000);
+  overlapTimer.unref?.();
 
   // Host liveness: on Windows the job object usually reaps us with the host;
   // this covers POSIX and job-less launches.

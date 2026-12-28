@@ -1,191 +1,3 @@
-<!doctype html>
-<html lang="zh">
-<head>
-<meta charset="utf-8" />
-<title>desktop-session-panel</title>
-<style>
-  :root { color-scheme: light dark; }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
-    width: 100%; height: 100%; overflow: hidden; background: transparent;
-    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
-    user-select: none;
-  }
-  #panel {
-    position: absolute; inset: 0; display: flex; flex-direction: column;
-    border-radius: 14px; overflow: hidden;
-    background: rgba(22, 24, 30, 0.92); color: #e8eaed;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    transition: border-radius 0.18s ease;
-  }
-  @media (prefers-color-scheme: light) {
-    #panel { background: rgba(250, 250, 252, 0.94); color: #1f232a; border: 1px solid rgba(0, 0, 0, 0.12); }
-    .row:hover { background: rgba(0, 0, 0, 0.06); }
-    #count { background: rgba(0, 0, 0, 0.07); }
-    .preview { color: rgba(0, 0, 0, 0.62); }
-    .preview.live { color: #0550ae; }
-  }
-
-  /* --- header ---------------------------------------------------------- */
-  #header {
-    display: flex; align-items: center; gap: 9px;
-    padding: 10px 12px 8px; -webkit-app-region: drag; flex: none;
-  }
-  #title { font-size: 12px; font-weight: 600; letter-spacing: 0.4px; opacity: 0.92; }
-  #count {
-    margin-left: auto; font-size: 10px; opacity: 0.75; flex: none;
-    background: rgba(127, 127, 127, 0.16); border-radius: 999px; padding: 1.5px 8px;
-    -webkit-app-region: no-drag;
-  }
-  /* Main-window minimize/restore toggle (Win32 via the helper's main process). */
-  #mainwin {
-    -webkit-app-region: no-drag;
-    flex: none; margin-left: 7px; padding: 2px;
-    background: none; border: none; cursor: pointer; color: inherit;
-    opacity: 0.55; align-items: center;
-    transition: opacity 0.15s ease;
-  }
-  #mainwin:hover { opacity: 1; }
-  #mainwin .ic { width: 14px; height: 14px; }
-  #mainwin .ic-restore { display: none; }
-  #mainwin .ic-front { display: none; }
-  #mainwin.minimized .ic-min { display: none; }
-  #mainwin.minimized .ic-restore { display: inline; }
-  #mainwin.covered .ic-min { display: none; }
-  #mainwin.covered .ic-front { display: inline; }
-
-  /* --- overall status light (also the collapse toggle) ------------------ */
-  #light {
-    -webkit-app-region: no-drag;
-    width: 15px; height: 15px; border-radius: 50%; flex: none;
-    border: none; padding: 0; cursor: pointer; outline: none;
-    transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s ease;
-  }
-  #light:hover { transform: scale(1.18); }
-  #light:active { transform: scale(0.95); }
-  #light.idle    { background: #3fb950; box-shadow: 0 0 7px rgba(63, 185, 80, 0.55); }
-  #light.working { background: #a371f7; box-shadow: 0 0 8px rgba(163, 113, 247, 0.6); animation: pulse 2.4s ease-in-out infinite; }
-  #light.running { background: #2f81f7; box-shadow: 0 0 8px rgba(47, 129, 247, 0.65); animation: pulse 1.6s ease-in-out infinite; }
-  #light.asking  { background: #d29922; box-shadow: 0 0 8px rgba(210, 153, 34, 0.65); animation: pulse 1.2s ease-in-out infinite; }
-  #light.failed  { background: #f85149; box-shadow: 0 0 8px rgba(248, 81, 73, 0.65); animation: pulse 1.1s ease-in-out infinite; }
-  #light.stale   { background: #f85149; box-shadow: 0 0 8px rgba(248, 81, 73, 0.65); animation: pulse 0.9s ease-in-out infinite; }
-  @media (prefers-color-scheme: light) {
-    #light.idle    { background: #1a7f37; box-shadow: 0 0 6px rgba(26, 127, 55, 0.45); }
-    #light.working { background: #8250df; box-shadow: 0 0 7px rgba(130, 80, 223, 0.5); }
-    #light.running { background: #0969da; box-shadow: 0 0 7px rgba(9, 105, 218, 0.5); }
-    #light.asking  { background: #9a6700; box-shadow: 0 0 7px rgba(154, 103, 0, 0.5); }
-    #light.failed  { background: #cf222e; box-shadow: 0 0 7px rgba(207, 34, 46, 0.5); }
-    #light.stale   { background: #cf222e; box-shadow: 0 0 7px rgba(207, 34, 46, 0.5); }
-  }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-
-  /* --- list rows -------------------------------------------------------- */
-  #list { flex: 1; overflow-y: auto; padding: 0 6px 8px; }
-  #list::-webkit-scrollbar { width: 6px; }
-  #list::-webkit-scrollbar-thumb { background: rgba(127, 127, 127, 0.35); border-radius: 3px; }
-  .row {
-    padding: 6px; border-radius: 9px;
-    cursor: pointer;
-    border-left: 3px solid transparent;
-    transition: background 0.15s ease;
-  }
-  .row:hover { background: rgba(127, 127, 127, 0.14); }
-  /* The session currently open in the DSH main view (reported back by the
-     in-app bridge component). */
-  .row.current { border-left-color: #2f81f7; background: rgba(47, 129, 247, 0.10); }
-  @media (prefers-color-scheme: light) {
-    .row.current { background: rgba(9, 105, 218, 0.08); }
-  }
-  .line1 { display: flex; align-items: center; gap: 8px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(127, 127, 127, 0.55); flex: none; }
-  .row.blocked .dot { background: #d29922; animation: pulse 1.2s ease-in-out infinite; }
-  .row.running .dot { background: #2f81f7; animation: pulse 1.6s ease-in-out infinite; }
-  .row.failed .dot { background: #f85149; }
-  .row.working .dot { background: #a371f7; animation: pulse 2.4s ease-in-out infinite; }
-  .main { flex: 1; min-width: 0; }
-  .name { font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 5px; }
-  .name .text { overflow: hidden; text-overflow: ellipsis; }
-  .tag {
-    font-size: 9px; flex: none; padding: 0 4px; border-radius: 4px;
-    border: 1px solid rgba(127, 127, 127, 0.4); opacity: 0.7; line-height: 1.5;
-  }
-  .sub { font-size: 10px; opacity: 0.55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sub.detail { opacity: 0.9; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .sub.asking { color: #d29922; }
-  .sub.failed { color: #f85149; }
-  .meta {
-    font-size: 10px; opacity: 0.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    display: flex; gap: 4px; align-items: center;
-  }
-  .meta .warn { color: #d29922; opacity: 1; font-weight: 600; }
-  .meta .ring { width: 11px; height: 11px; flex: none; transform: rotate(-90deg); }
-  .meta .ring .bg { stroke: rgba(127, 127, 127, 0.3); }
-  .meta .ring .fg { stroke: rgba(160, 160, 160, 0.9); }
-  .meta .ring.warn .fg { stroke: #d29922; }
-  .preview {
-    margin: 3px 0 1px 16px; font-size: 10.5px; line-height: 1.45;
-    color: rgba(255, 255, 255, 0.62);
-    white-space: pre-line; word-break: break-word;
-    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-  }
-  .preview.live { color: #79a8ff; }
-  @media (prefers-color-scheme: light) {
-    .sub.asking { color: #9a6700; }
-    .sub.failed { color: #cf222e; }
-    .meta .warn { color: #9a6700; }
-    .meta .ring.warn .fg { stroke: #9a6700; }
-  }
-  .time { font-size: 10px; opacity: 0.5; flex: none; white-space: nowrap; }
-  .time.blocked { opacity: 0.95; color: #d29922; font-weight: 600; }
-  .time.failed { opacity: 0.95; color: #f85149; font-weight: 600; }
-  @media (prefers-color-scheme: light) {
-    .time.blocked { color: #9a6700; }
-    .time.failed { color: #cf222e; }
-  }
-  #empty { padding: 14px 12px; font-size: 12px; opacity: 0.5; }
-  #stale-hint { padding: 4px 12px 8px; font-size: 10px; color: #d29922; display: none; }
-
-  /* --- collapsed: a small rounded square holding only the light ---------- */
-  /* The window shrinks toward its top-left (position fixed by the main
-     process), so the light stays visually in place; the panel keeps its
-     original rounded corners. */
-  body.collapsed #header { padding: 0; justify-content: center; align-items: center; height: 100%; gap: 0; }
-  body.collapsed #title, body.collapsed #count, body.collapsed #list, body.collapsed #stale-hint { display: none; }
-  /* The mainwin button's visibility is set via an inline style by JS (found /
-     not found); an inline style beats plain CSS rules, so collapsing needs
-     !important to win. Collapsed shows only the light. */
-  body.collapsed #mainwin { display: none !important; }
-  body.collapsed #light { width: 16px; height: 16px; }
-  body.collapsed #light:hover { transform: scale(1.12); }
-</style>
-</head>
-<body>
-<div id="panel">
-  <div id="header">
-    <button id="light" class="idle" type="button" aria-label="切换面板展开/收起"></button>
-    <span id="title">会话面板</span>
-    <span id="count"></span>
-    <button id="mainwin" type="button" aria-label="主窗口：最小化/置前/恢复" title="最小化主窗口" style="display:none">
-      <svg class="ic ic-min" viewBox="0 0 14 14" aria-hidden="true">
-        <rect x="1.5" y="2.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>
-        <line x1="1.5" y1="5" x2="12.5" y2="5" stroke="currentColor" stroke-width="1.3"/>
-        <path d="M5 7.6 L7 9.6 L9 7.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <svg class="ic ic-restore" viewBox="0 0 14 14" aria-hidden="true">
-        <rect x="1.5" y="2.5" width="11" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>
-        <line x1="1.5" y1="5" x2="12.5" y2="5" stroke="currentColor" stroke-width="1.3"/>
-        <path d="M5 8.4 L7 6.4 L9 8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <svg class="ic ic-front" viewBox="0 0 14 14" aria-hidden="true">
-        <rect x="5.5" y="5.5" width="7" height="6.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.2"/>
-        <rect x="1.5" y="2" width="7" height="6.5" rx="1.2" fill="currentColor" stroke="currentColor" stroke-width="1.2"/>
-      </svg>
-    </button>
-  </div>
-  <div id="list"></div>
-  <div id="stale-hint">宿主未响应，数据可能已过期</div>
-</div>
-<script>
 'use strict';
 const fs = require('node:fs');
 const nodePath = require('node:path');
@@ -193,6 +5,25 @@ const { ipcRenderer } = require('electron');
 
 const SNAPSHOT_PATH = process.env.DSP_SNAPSHOT || '';
 const STATE_PATH = SNAPSHOT_PATH ? nodePath.join(nodePath.dirname(SNAPSHOT_PATH), 'ui-state.json') : '';
+
+// Theme: follow the DSH UI theme reported in the snapshot; fall back to the
+// system scheme when the bridge has not reported (web GUI closed, stale, etc.).
+let snapshotTheme = null;
+const applyTheme = () => {
+  const t =
+    snapshotTheme === 'light' || snapshotTheme === 'dark'
+      ? snapshotTheme
+      : window.matchMedia('(prefers-color-scheme: light)').matches
+        ? 'light'
+        : 'dark';
+  document.documentElement.classList.toggle('light', t === 'light');
+};
+window.matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', applyTheme);
+// Overlap emphasis pushed by the main process (panel vs DSH main window).
+ipcRenderer.on('panel:overlap', (_event, on) => {
+  const panelEl = document.getElementById('panel');
+  if (panelEl) panelEl.classList.toggle('overlap', !!on);
+});
 const listEl = document.getElementById('list');
 const countEl = document.getElementById('count');
 const lightEl = document.getElementById('light');
@@ -240,11 +71,12 @@ function applyMainwinState(iconic, foreground) {
   mainwinBtn.classList.toggle('covered', covered);
   mainwinBtn.title = minimized ? '显示主窗口' : (covered ? '将主窗口置前' : '最小化主窗口');
 }
+
 async function refreshMainwinState() {
   try {
     const st = await ipcRenderer.invoke('mainwin:state');
-    if (st && st.found) {
-      mainwinBtn.style.display = 'inline-flex';
+    if (st && st.found === true) {
+      mainwinBtn.style.display = '';
       mainwinKnown = { iconic: st.iconic === true, foreground: st.foreground === true };
       applyMainwinState(mainwinKnown.iconic, mainwinKnown.foreground);
     } else {
@@ -527,31 +359,52 @@ function render(snapshot) {
 }
 
 let lastRenderedJson = '';
-function loadSnapshot() {
-  let snapshot = null;
+async function loadSnapshot() {
+  // Read through the main process -> whitelisted PowerShell worker: the host
+  // writes snapshot.json encrypted for non-whitelisted readers (Electron), so
+  // a direct fs read here yields ciphertext and JSON.parse throws. The fs
+  // path stays only as a fallback (e.g. test snapshots written by tools).
+  let text = '';
   try {
-    const text = fs.readFileSync(SNAPSHOT_PATH, 'utf8');
+    const res = await ipcRenderer.invoke('snapshot:read');
+    if (res && res.ok === true && typeof res.text === 'string') text = res.text;
+  } catch {
+    /* worker busy; fall through to the fs fallback */
+  }
+  if (!text) {
+    try {
+      text = fs.readFileSync(SNAPSHOT_PATH, 'utf8');
+    } catch {
+      lastRenderedJson = '';
+      snapshotTheme = null;
+      applyTheme();
+      render(null);
+      return;
+    }
+  }
+  let snapshot;
+  try {
     lastRenderedJson = text;
     snapshot = JSON.parse(text);
   } catch {
     lastRenderedJson = '';
+    snapshotTheme = null;
+    applyTheme();
     render(null);
     return;
   }
+  snapshotTheme = typeof snapshot.theme === 'string' ? snapshot.theme : null;
+  applyTheme();
   render(snapshot);
 }
 
 updateLight();
+applyTheme();
 if (!SNAPSHOT_PATH) {
   render(null);
 } else {
   loadSnapshot();
-  // fs.watchFile polling keeps this independent of networked filesystems.
-  fs.watchFile(SNAPSHOT_PATH, { interval: 1000 }, () => loadSnapshot());
-  // Relative times, the stale indicator, durations, and the light need a
-  // repaint even without snapshot changes.
-  setInterval(loadSnapshot, 5000);
+  // Poll through the worker; the old fs.watchFile path cannot see through
+  // the DLP-encrypted snapshot file either.
+  setInterval(loadSnapshot, 1000);
 }
-</script>
-</body>
-</html>

@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
         let alive = true;
         let lastJumpId = '';
         let lastReported; // undefined = never reported yet
+        let lastTheme; // undefined = never probed yet
         const post = async (path, payload) => {
           try {
             await fetch(ROUTE_BASE + path, {
@@ -43,6 +44,31 @@ window.__ModuleLoader__.load({
           } catch {
             /* host unreachable; the next tick retries */
           }
+        };
+        // Resolve the DSH UI theme from the live DOM: attribute/class markers
+        // first, then the luminance of the first opaque background we find
+        // (works regardless of how the theme is applied to the shell).
+        // null = unknown; the desktop panel then follows the system scheme.
+        const probeTheme = () => {
+          try {
+            const el = document.documentElement;
+            const attr = el.getAttribute('data-theme') || el.getAttribute('data-color-scheme');
+            if (attr === 'light' || attr === 'dark') return attr;
+            const cls = ` ${el.className || ''} ${document.body?.className || ''} `;
+            if (/\blight\b/.test(cls)) return 'light';
+            if (/\bdark\b/.test(cls)) return 'dark';
+            for (const node of [el, document.body, document.querySelector('#root, #app, main')]) {
+              if (!node) continue;
+              const m = (getComputedStyle(node).backgroundColor || '').match(/[\d.]+/g);
+              if (!m || m.length < 3) continue;
+              const nums = m.map(Number);
+              if (nums.length > 3 && nums[3] < 0.5) continue;
+              return 0.299 * nums[0] + 0.587 * nums[1] + 0.114 * nums[2] > 128 ? 'light' : 'dark';
+            }
+          } catch {
+            /* unknown */
+          }
+          return null;
         };
         const navigate = (sessionId) => {
           try {
@@ -69,14 +95,17 @@ window.__ModuleLoader__.load({
           } catch {
             /* host unreachable */
           }
-          // 2. report the session currently open in the main view.
+          // 2. report the session currently open in the main view, plus the
+          //    DSH UI theme so the desktop panel can follow it.
           try {
             const entry = Object.entries(sessionsSvc?.list?.getSnapshot?.()?.byId ?? {})
               .find(([, row]) => (row?.retainedBy?.mainView ?? 0) > 0);
             const id = entry?.[0] ?? '';
-            if (id !== lastReported) {
+            const theme = probeTheme();
+            if (id !== lastReported || theme !== lastTheme) {
               lastReported = id;
-              post('/current', { sessionId: id });
+              lastTheme = theme;
+              post('/current', { sessionId: id, theme });
             }
           } catch {
             /* sessions store unavailable */
