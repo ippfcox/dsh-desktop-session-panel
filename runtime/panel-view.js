@@ -357,9 +357,9 @@ function render(snapshot) {
     if (typeof s.contextPercent === 'number') {
       metaParts.push({ ctx: ctxBar(s.contextPercent), text: '上下文 ' + s.contextPercent + '%' });
     }
-    if (typeof s.turns === 'number') metaParts.push({ text: s.turns + ' 回合' });
+    if (typeof s.turns === 'number') metaParts.push({ text: s.turns + ' 回合', lowPri: true });
     if (dur) metaParts.push({ text: '⏱️ ' + dur });
-    if (s.todos) metaParts.push({ text: '待办 ' + s.todos.done + '/' + s.todos.total });
+    if (s.todos) metaParts.push({ text: '待办 ' + s.todos.done + '/' + s.todos.total, lowPri: true });
     if (metaParts.length) {
       const meta = document.createElement('div');
       meta.className = 'meta';
