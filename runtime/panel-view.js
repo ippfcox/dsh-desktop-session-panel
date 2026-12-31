@@ -199,17 +199,9 @@ function updateLight() {
   lightEl.title = text;
 }
 
-function ringSvg(percent) {
-  const R = 5;
-  const C = 2 * Math.PI * R;
+function ctxBar(percent) {
   const pct = Math.max(0, Math.min(100, Number(percent) || 0));
-  const dash = (pct / 100) * C;
-  const warn = pct >= 80 ? ' warn' : '';
-  return '<svg class="ring' + warn + '" viewBox="0 0 14 14">'
-    + '<circle class="bg" cx="7" cy="7" r="' + R + '" fill="none" stroke-width="2.6"/>'
-    + '<circle class="fg" cx="7" cy="7" r="' + R + '" fill="none" stroke-width="2.6" '
-    + 'stroke-dasharray="' + dash.toFixed(1) + ' ' + C.toFixed(1) + '" stroke-linecap="round"/>'
-    + '</svg>';
+  return { pct, warn: pct >= 80 };
 }
 
 let lastOverall = null;
@@ -219,25 +211,45 @@ function renderBalances(snapshot) {
   balancesEl.textContent = '';
   for (const b of list) {
     const row = document.createElement('div');
+    const top = document.createElement('div');
+    top.className = 'bal-top';
     const label = document.createElement('span');
     label.className = 'bal-label';
     label.textContent = b.label;
     const amount = document.createElement('span');
     amount.className = 'bal-amount';
-    const used = document.createElement('span');
-    used.className = 'bal-used';
+    top.appendChild(label);
+    top.appendChild(amount);
+    const sub = document.createElement('div');
+    sub.className = 'bal-sub';
     if (b.ok && typeof b.remainingUsd === 'number') {
       row.className = 'bal-row' + (b.remainingUsd < 1 ? ' crit' : b.remainingUsd < 5 ? ' low' : '');
       amount.textContent = '$' + b.remainingUsd.toFixed(2);
-      used.textContent = typeof b.usedUsd === 'number' ? '已用 $' + b.usedUsd.toFixed(2) : '';
+      const usedText = document.createElement('span');
+      usedText.textContent = typeof b.usedUsd === 'number' ? '已用 $' + b.usedUsd.toFixed(2) : '';
+      sub.appendChild(usedText);
+      if (typeof b.usedUsd === 'number' && b.remainingUsd + b.usedUsd > 0) {
+        const bar = document.createElement('div');
+        bar.className = 'bal-bar';
+        const fill = document.createElement('i');
+        fill.style.width = Math.min(100, (b.usedUsd / (b.remainingUsd + b.usedUsd)) * 100).toFixed(1) + '%';
+        bar.appendChild(fill);
+        row.appendChild(top);
+        row.appendChild(sub);
+        row.appendChild(bar);
+      } else {
+        row.appendChild(top);
+        row.appendChild(sub);
+      }
     } else {
       row.className = 'bal-row err';
       amount.textContent = '查询失败';
-      used.textContent = b.error ? String(b.error).slice(0, 24) : '';
+      const errText = document.createElement('span');
+      errText.textContent = b.error ? String(b.error).slice(0, 24) : '';
+      sub.appendChild(errText);
+      row.appendChild(top);
+      row.appendChild(sub);
     }
-    row.appendChild(label);
-    row.appendChild(amount);
-    row.appendChild(used);
     balancesEl.appendChild(row);
   }
 }
@@ -245,7 +257,8 @@ function renderBalances(snapshot) {
 function render(snapshot) {
   const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
   renderBalances(snapshot);
-  countEl.textContent = sessions.length ? sessions.length + ' 个会话' : '';
+  const active = sessions.filter((s) => (STATUS_TEXT[s.status] ? s.status : 'idle') !== 'idle').length;
+  countEl.textContent = sessions.length ? active + ' 活跃 / ' + sessions.length : '';
   const currentId = (snapshot && typeof snapshot.currentSessionId === 'string') ? snapshot.currentSessionId : '';
 
   const staleAfter = snapshot && typeof snapshot.staleAfterMs === 'number' ? snapshot.staleAfterMs : 15000;
@@ -259,7 +272,14 @@ function render(snapshot) {
   if (!sessions.length) {
     const empty = document.createElement('div');
     empty.id = 'empty';
-    empty.textContent = snapshot ? '暂无会话' : '等待宿主数据…';
+    const title = document.createElement('div');
+    title.className = 'empty-title';
+    title.textContent = snapshot ? '暂无会话' : '无法连接宿主';
+    const sub = document.createElement('div');
+    sub.className = 'empty-sub';
+    sub.textContent = snapshot ? '新会话出现时会自动显示' : '请确认 DSH 正在运行';
+    empty.appendChild(title);
+    empty.appendChild(sub);
     listEl.appendChild(empty);
     return;
   }
@@ -335,7 +355,7 @@ function render(snapshot) {
     const metaParts = [];
     if (s.model) metaParts.push({ text: s.model });
     if (typeof s.contextPercent === 'number') {
-      metaParts.push({ ring: s.contextPercent, text: '上下文 ' + s.contextPercent + '%', warn: s.contextPercent >= 80 });
+      metaParts.push({ ctx: ctxBar(s.contextPercent), text: '上下文 ' + s.contextPercent + '%' });
     }
     if (typeof s.turns === 'number') metaParts.push({ text: s.turns + ' 回合' });
     if (dur) metaParts.push({ text: '⏱️ ' + dur });
@@ -345,16 +365,25 @@ function render(snapshot) {
       meta.className = 'meta';
       metaParts.forEach((part, index) => {
         if (index > 0) meta.appendChild(document.createTextNode('·'));
-        if (part.ring !== undefined) {
+        if (part.ctx !== undefined) {
           const holder = document.createElement('span');
-          holder.style.display = 'inline-flex';
-          holder.innerHTML = ringSvg(part.ring);
-          meta.appendChild(holder.firstChild);
+          holder.className = 'ctx' + (part.ctx.warn ? ' warn' : '');
+          const bar = document.createElement('span');
+          bar.className = 'ctx-bar';
+          const fill = document.createElement('i');
+          fill.style.width = part.ctx.pct + '%';
+          bar.appendChild(fill);
+          const label = document.createElement('span');
+          label.textContent = part.text;
+          holder.appendChild(bar);
+          holder.appendChild(label);
+          meta.appendChild(holder);
+        } else {
+          const span = document.createElement('span');
+          span.textContent = part.text;
+          if (part.warn) span.className = 'warn';
+          meta.appendChild(span);
         }
-        const span = document.createElement('span');
-        span.textContent = part.text;
-        if (part.warn) span.className = 'warn';
-        meta.appendChild(span);
       });
       main.appendChild(meta);
     }
