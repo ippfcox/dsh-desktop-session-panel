@@ -100,3 +100,8 @@ HTTP 路由经 `connection.fetch.register` 注册（与 dsh-session-board 同款
 - **死因记录仪**：宿主侧新增 panel-lifecycle.jsonl（快照目录旁，256KB 自动截断）：apply / spawn / spawn-error / exit（含退出码与 stderr 尾部——此前 stderr 管道无人消费，死因全丢）/ kill-helper（含原因）/ restart-scheduled / breaker-tripped / route-error。路由注册包 try/catch，热重载重复注册时记日志降级，不再连累整个插件。
 - **快照经 worker 传输**：宿主进程属于 DLP 白名单，写的 snapshot.json 对非白名单的 Electron 是密文，渲染层直接读会 JSON.parse 失败。worker 新增 snapshot 模式，由白名单 PowerShell 读解密后回传明文 JSON 行，渲染层改走 snapshot:read IPC（fs 读仅作回退）。
 - **面板拆分**：runtime/panel.html 拆为 panel-view.html（仅标记 + CSS）+ panel-view.js，因为 DLP 会加密含内联 script 的 .html 文件，Electron 会渲染密文；.js 文件不受影响。engines.dsh 放宽为 >=0.3.0-rc.1 <0.5.0-0（DSH 0.4.0-rc.1 起旧声明被判不兼容、拒绝加载）。
+
+## v0.4.12：余额独立区域（New API，先做一种、预留扩展）
+
+- 配置全部手写在 `~/.dsh/dsh-desktop-session-panel/config.json` 的 `balances` 数组：每项 `{ id, label, type, baseURL, accessToken, userId, quotaPerUnit }`。`type` 目前只有 `newapi`（`GET {baseURL}/api/user/self`，`quota / quotaPerUnit` 换算美元，默认 500000=$1）；未知 type 保留配置但轮询时跳过，方便后续加 openai-billing 等适配器。本地模型不写配置即天然无余额。
+- 宿主每 `balanceRefreshMs`（默认 60s）轮询一次，结果进快照 `balances`；面板在头部与列表之间渲染独立余额区（每平台一行：名称、剩余 $、已用 $；< $5 变黄、< $1 变红、失败显示错误）。凭证只存 config.json，不进日志。

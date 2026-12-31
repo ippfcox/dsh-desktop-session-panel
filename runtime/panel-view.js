@@ -21,6 +21,7 @@ const applyTheme = () => {
 window.matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', applyTheme);
 const listEl = document.getElementById('list');
 const countEl = document.getElementById('count');
+const balancesEl = document.getElementById('balances');
 const lightEl = document.getElementById('light');
 const staleHintEl = document.getElementById('stale-hint');
 
@@ -213,8 +214,37 @@ function ringSvg(percent) {
 
 let lastOverall = null;
 
+function renderBalances(snapshot) {
+  const list = snapshot && Array.isArray(snapshot.balances) ? snapshot.balances : [];
+  balancesEl.textContent = '';
+  for (const b of list) {
+    const row = document.createElement('div');
+    const label = document.createElement('span');
+    label.className = 'bal-label';
+    label.textContent = b.label;
+    const amount = document.createElement('span');
+    amount.className = 'bal-amount';
+    const used = document.createElement('span');
+    used.className = 'bal-used';
+    if (b.ok && typeof b.remainingUsd === 'number') {
+      row.className = 'bal-row' + (b.remainingUsd < 1 ? ' crit' : b.remainingUsd < 5 ? ' low' : '');
+      amount.textContent = '$' + b.remainingUsd.toFixed(2);
+      used.textContent = typeof b.usedUsd === 'number' ? '已用 $' + b.usedUsd.toFixed(2) : '';
+    } else {
+      row.className = 'bal-row err';
+      amount.textContent = '查询失败';
+      used.textContent = b.error ? String(b.error).slice(0, 24) : '';
+    }
+    row.appendChild(label);
+    row.appendChild(amount);
+    row.appendChild(used);
+    balancesEl.appendChild(row);
+  }
+}
+
 function render(snapshot) {
   const sessions = (snapshot && Array.isArray(snapshot.sessions)) ? snapshot.sessions : [];
+  renderBalances(snapshot);
   countEl.textContent = sessions.length ? sessions.length + ' 个会话' : '';
   const currentId = (snapshot && typeof snapshot.currentSessionId === 'string') ? snapshot.currentSessionId : '';
 

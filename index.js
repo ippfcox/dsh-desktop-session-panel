@@ -75,6 +75,8 @@ const DEFAULTS = Object.freeze({
   refreshMs: 2000,
   maxSessions: 12,
   electronPath: '',
+  balanceRefreshMs: 60_000,
+  balances: [],
 });
 
 function clampNumber(value, min, max, fallback) {
@@ -190,6 +192,26 @@ export function apply(ctx) {
         refreshMs: clampNumber(merged.refreshMs, 1000, 60_000, DEFAULTS.refreshMs),
         maxSessions: clampNumber(merged.maxSessions, 1, 50, DEFAULTS.maxSessions),
         electronPath: typeof merged.electronPath === 'string' ? merged.electronPath : '',
+        balanceRefreshMs: clampNumber(merged.balanceRefreshMs, 15_000, 300_000, DEFAULTS.balanceRefreshMs),
+        // Per-platform balance sources (New API / One API gateways). Local
+        // providers simply have no entry, so they show no balance. The
+        // access token is a credential: it lives only in this config file
+        // and is never logged.
+        balances: Array.isArray(merged.balances)
+          ? merged.balances
+              .filter((b) => b && typeof b.baseURL === 'string' && /^https?:\/\//.test(b.baseURL) && typeof b.accessToken === 'string' && b.accessToken.length > 0)
+              .map((b) => ({
+                id: typeof b.id === 'string' && b.id ? b.id : b.baseURL.replace(/\/+$/, ''),
+                label: typeof b.label === 'string' && b.label ? b.label : (typeof b.id === 'string' && b.id ? b.id : '余额'),
+                // Adapter kind; only 'newapi' is implemented so far, others
+                // are kept in config but skipped at poll time.
+                type: typeof b.type === 'string' && b.type ? b.type : 'newapi',
+                baseURL: b.baseURL.replace(/\/+$/, ''),
+                accessToken: b.accessToken,
+                userId: b.userId != null && String(b.userId).trim() !== '' ? String(b.userId) : '',
+                quotaPerUnit: Number.isFinite(Number(b.quotaPerUnit)) && Number(b.quotaPerUnit) > 0 ? Number(b.quotaPerUnit) : 500_000,
+              }))
+          : [],
       };
     } catch {
       return { ...DEFAULTS };
@@ -662,6 +684,8 @@ export function apply(ctx) {
       // DSH UI theme for the desktop panel to follow; null when the bridge has
       // not reported recently (the panel then falls back to the system scheme).
       theme: Date.now() - currentThemeAt < 5 * 60_000 ? currentTheme : null,
+      // Per-provider balances (New API gateways only); local providers absent.
+      balances: balancesState,
       sessions: sessions.slice(0, readConfig().maxSessions),
     };
     return JSON.stringify(snapshot);
@@ -935,13 +959,70 @@ export function apply(ctx) {
     tickTimer.unref?.();
   };
 
+  // --- provider balances (New API / One API gateways) -----------------------
+
+  // Latest balance per configured provider, injected into the snapshot.
+  // Providers without an entry (local models) simply never appear.
+  let balancesState = [];
+
+  const pollBalances = async () => {
+    const cfg = readConfig();
+    if (!cfg.balances.length) {
+      if (balancesState.length) balancesState = [];
+      return;
+    }
+    const next = [];
+    for (const b of cfg.balances) {
+      const entry = { id: b.id, label: b.label, ok: false, remainingUsd: null, usedUsd: null };
+      if (b.type !== 'newapi') {
+        entry.error = 'unsupported type: ' + b.type;
+        next.push(entry);
+        continue;
+      }
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8_000);
+        const headers = { authorization: `Bearer ${b.accessToken}`, accept: 'application/json' };
+        if (b.userId) headers['new-api-user'] = b.userId;
+        const res = await fetch(`${b.baseURL}/api/user/self`, { headers, signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) {
+          entry.error = `HTTP ${res.status}`;
+        } else {
+          const json = await res.json();
+          const data = json && typeof json === 'object' && 'data' in json ? json.data : json;
+          if (data && Number.isFinite(Number(data.quota))) {
+            entry.ok = true;
+            entry.remainingUsd = Number(data.quota) / b.quotaPerUnit;
+            if (Number.isFinite(Number(data.used_quota))) entry.usedUsd = Number(data.used_quota) / b.quotaPerUnit;
+          } else {
+            entry.error = 'unexpected response';
+          }
+        }
+      } catch (e) {
+        entry.error = e instanceof Error ? e.message : String(e);
+      }
+      next.push(entry);
+    }
+    balancesState = next;
+  };
+
+  let balanceTimer;
+  const pollBalancesLoop = () => {
+    pollBalances().catch(() => {});
+    balanceTimer = setTimeout(pollBalancesLoop, readConfig().balanceRefreshMs);
+    balanceTimer.unref?.();
+  };
+
   ctx.effect(() => {
     tick();
+    pollBalancesLoop();
     return () => {
       stopping = true;
       generation += 1;
       if (tickTimer) clearTimeout(tickTimer);
       if (restartTimer) clearTimeout(restartTimer);
+      if (balanceTimer) clearTimeout(balanceTimer);
       killHelper('teardown');
     };
   }, 'desktop-session-panel: lifecycle');
